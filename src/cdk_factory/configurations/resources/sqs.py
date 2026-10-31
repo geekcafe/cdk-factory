@@ -65,7 +65,9 @@ class SQS:
     def is_consumer(self) -> bool:
         """Is Consumer"""
 
-        if self.type is not None:
+        # `type` is "" when unset, so test truthiness (not `is not None`) or the
+        # legacy `is_consumer` flag fallback below is unreachable.
+        if self.type:
             return str(self.type) == "consumer"
 
         if self.__config and isinstance(self.__config, dict):
@@ -77,7 +79,8 @@ class SQS:
     def is_producer(self) -> bool:
         """Is Producer"""
 
-        if self.type is not None:
+        # See is_consumer: truthiness so the legacy `is_producer` flag is reachable.
+        if self.type:
             return str(self.type) == "producer"
 
         if self.__config and isinstance(self.__config, dict):
@@ -109,6 +112,10 @@ class SQS:
         """
         if self.__config and isinstance(self.__config, dict):
             value = self.__config.get("visibility_timeout_seconds")
+            # Missing → 0 so callers raise their own explicit
+            # "missing/invalid visibility timeout" errors instead of int('None').
+            if value is None or value == "":
+                return 0
             return int(str(value))
 
         return 0

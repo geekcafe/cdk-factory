@@ -122,16 +122,17 @@ class TestRoleFlags:
         assert q.is_producer is False
         assert q.is_dlq_consumer is False
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "Known defect: `type` returns '' (never None), so the legacy "
-            "`is_consumer` / `is_producer` flag fallback is unreachable."
-        ),
-    )
     def test_legacy_boolean_flags_without_type(self):
+        """Regression: `type` is '' when unset, which used to make the legacy
+        flag fallback unreachable."""
         assert _queue(is_consumer="true").is_consumer is True
         assert _queue(is_producer=True).is_producer is True
+        assert _queue(is_consumer="false").is_consumer is False
+
+    def test_type_takes_precedence_over_legacy_flags(self):
+        q = _queue(type="producer", is_consumer=True)
+        assert q.is_producer is True
+        assert q.is_consumer is False
 
 
 class TestQueueSsmPath:
@@ -147,21 +148,18 @@ class TestQueueSsmPath:
 class TestVisibilityTimeout:
     @pytest.mark.parametrize("value", [30, "120"])
     def test_configured(self, value):
-        assert _queue(visibility_timeout_seconds=value).visibility_timeout_seconds == int(value)
+        assert _queue(
+            visibility_timeout_seconds=value
+        ).visibility_timeout_seconds == int(value)
 
     def test_empty_config_returns_zero(self):
         assert SQS({}).visibility_timeout_seconds == 0
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=ValueError,
-        reason=(
-            "Known defect: a non-empty config without `visibility_timeout_seconds` "
-            "evaluates int('None') and raises instead of defaulting."
-        ),
-    )
-    def test_missing_key_on_non_empty_config_defaults(self):
+    def test_missing_key_on_non_empty_config_defaults_to_zero(self):
+        """Regression: used to raise ValueError from int('None'). 0 lets callers
+        raise their own explicit 'missing visibility timeout' errors."""
         assert _queue().visibility_timeout_seconds == 0
+        assert _queue(visibility_timeout_seconds="").visibility_timeout_seconds == 0
 
 
 class TestNumericDefaults:

@@ -133,7 +133,8 @@ class LambdaFunctionConfig(EnhancedBaseConfig):
         if self.__config and isinstance(self.__config, dict):
             # default to true: let CDK generate names from the construct path so
             # functions can move between stacks without CloudFormation name conflicts
-            return str(self.__config.get("auto_name", "true")) == "true"
+            # .lower() so a JSON boolean `true` (str(True) == "True") is honored
+            return str(self.__config.get("auto_name", "true")).lower() == "true"
 
         return False
 

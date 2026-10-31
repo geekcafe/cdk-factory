@@ -212,15 +212,11 @@ class TestAutoName:
     def test_empty_config_returns_false(self):
         assert LambdaFunctionConfig({}).auto_name is False
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "Known defect: auto_name compares str(value) == 'true' without "
-            ".lower(), so a JSON boolean `true` evaluates to False."
-        ),
-    )
-    def test_json_boolean_true(self):
+    def test_json_booleans(self):
+        """Regression: str(True) == 'True' used to compare unequal to 'true'."""
         assert _config(auto_name=True).auto_name is True
+        assert _config(auto_name=False).auto_name is False
+        assert _config(auto_name="TRUE").auto_name is True
 
 
 class TestSrc:
@@ -282,7 +278,10 @@ class TestScalarDefaults:
 
     def test_reserved_concurrent_executions(self):
         assert _config().reserved_concurrent_executions is None
-        assert _config(reserved_concurrent_executions="5").reserved_concurrent_executions == 5
+        assert (
+            _config(reserved_concurrent_executions="5").reserved_concurrent_executions
+            == 5
+        )
 
     def test_stack(self):
         assert _config().stack == "primary"
@@ -295,7 +294,9 @@ class TestScalarDefaults:
 
     def test_powertools_sample_rate(self):
         assert _config().powertools_sample_rate == pytest.approx(0.1)
-        assert _config(powertools_sample_rate="0.5").powertools_sample_rate == pytest.approx(0.5)
+        assert _config(
+            powertools_sample_rate="0.5"
+        ).powertools_sample_rate == pytest.approx(0.5)
 
     def test_recursive_loop(self):
         assert _config().recursive_loop is None
@@ -330,7 +331,13 @@ class TestBooleanProperties:
     )
     @pytest.mark.parametrize(
         "value, expected",
-        [(True, True), ("true", True), ("TRUE", True), (False, False), ("false", False)],
+        [
+            (True, True),
+            ("true", True),
+            ("TRUE", True),
+            (False, False),
+            ("false", False),
+        ],
     )
     def test_configured(self, prop, value, expected):
         assert getattr(_config(**{prop: value}), prop) is expected
@@ -376,7 +383,21 @@ class TestCdkMappedProperties:
 
     def test_insights_version(self):
         assert _config().insights_version is None
-        version = _config(insights_version="version_1_0_229_0").insights_version
+        assert _config(insights_version="bogus").insights_version is None
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "version_1_0_229_0",
+            "VERSION_1_0_229_0",
+            "version_1_0_178_0",
+            "VERSION_1_0_178_0",
+        ],
+    )
+    def test_insights_version_known_values_any_case(self, value):
+        """Regression: the 178 key was uppercase while lookup lowercases input,
+        so it could never resolve."""
+        version = _config(insights_version=value).insights_version
         assert isinstance(version, aws_lambda.LambdaInsightsVersion)
 
 

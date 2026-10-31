@@ -997,13 +997,12 @@ class DockerLambdaUpdater:
             else:
                 dep_result["failed"] += 1
 
-        # Dry-run summary per namespace
-        if self.dry_run and namespaces:
-            for ns in namespaces:
-                count = sum(
-                    1 for d in dep_result["details"] if d["status"] == "dry_run"
-                )
-                print(f"  📊 Namespace '{ns}': " f"{count} Docker Lambda(s) discovered")
+        # Dry-run summary for this deployment's SSM prefix
+        if self.dry_run:
+            # Legacy ssm_parameter mode has no prefix; label with the parameter path.
+            label = ssm_prefix or deployment.get("ssm_parameter", "")
+            count = sum(1 for d in dep_result["details"] if d["status"] == "dry_run")
+            print(f"  📊 Namespace '{label}': {count} Docker Lambda(s) discovered")
 
         return dep_result
 
@@ -1256,7 +1255,8 @@ class DockerLambdaUpdater:
         if self.dry_run:
             count = sum(1 for d in result["details"] if d["status"] == "dry_run")
             print(
-                f"  📊 Namespace '{namespace}': " f"{count} Docker Lambda(s) discovered"
+                f"  📊 Namespace '{ssm_prefix}': "
+                f"{count} Docker Lambda(s) discovered"
             )
 
         return result

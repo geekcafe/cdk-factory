@@ -51,6 +51,7 @@ class ResourceMapping:
         """get the insights version from a string"""
         insights_version_mapping = {
             "version_1_0_229_0": aws_lambda.LambdaInsightsVersion.VERSION_1_0_229_0,
-            "VERSION_1_0_178_0": aws_lambda.LambdaInsightsVersion.VERSION_1_0_178_0,
+            # keys must be lowercase: lookup is done on insights_version.lower()
+            "version_1_0_178_0": aws_lambda.LambdaInsightsVersion.VERSION_1_0_178_0,
         }
         return insights_version_mapping.get(insights_version.lower(), None)
