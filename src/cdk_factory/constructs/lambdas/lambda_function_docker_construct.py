@@ -155,6 +155,8 @@ class LambdaDockerConstruct(Construct):
             function_name=function_name,
             insights_version=lambda_config.insights_version,
             role=role.without_policy_updates(),
+            # None when not configured, so existing stacks synthesize unchanged.
+            reserved_concurrent_executions=lambda_config.reserved_concurrent_executions,
         )
 
         return function
