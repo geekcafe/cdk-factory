@@ -4,6 +4,7 @@ Maintainers: Eric Wilson
 MIT License.  See Project Root for the license information.
 """
 
+from aws_cdk import Duration
 from aws_cdk import aws_s3 as s3
 from aws_lambda_powertools import Logger
 from constructs import Construct
@@ -68,7 +69,7 @@ class S3BucketConstruct(Construct):
                 auto_delete_objects=self.bucket_config.auto_delete_objects,
                 removal_policy=self.bucket_config.removal_policy,
                 cors=self.bucket_config.cors_rules or None,
-                # TODO: add the other rules to the config
+                lifecycle_rules=self._lifecycle_rules() or None,
                 ######################################################
                 # don't do this if you plan to do a cloudfront distribution
                 # it breaks the cloudfront distribution - it's configured in cloudfront instead
@@ -78,6 +79,58 @@ class S3BucketConstruct(Construct):
             # bucket.replication_role_arn
 
         self.bucket: s3.IBucket = bucket
+
+    def _lifecycle_rules(self) -> list[s3.LifecycleRule]:
+        """
+        Build the bucket's lifecycle rules from ``bucket.lifecycle_rules``.
+
+        Each rule is an object with any of: ``id``, ``prefix`` (limit the rule to
+        a key prefix), ``expiration_days``, ``noncurrent_version_expiration_days``,
+        ``abort_incomplete_multipart_upload_days`` and ``enabled`` (default true).
+        At least one of the three ``*_days`` actions is required.
+
+        Raises:
+            ValueError: If a rule has no action, or a ``*_days`` value is not a
+                positive whole number.
+        """
+        rules: list[s3.LifecycleRule] = []
+        day_keys = (
+            "expiration_days",
+            "noncurrent_version_expiration_days",
+            "abort_incomplete_multipart_upload_days",
+        )
+        for index, raw in enumerate(self.bucket_config.lifecycle_rules):
+            if not isinstance(raw, dict) or not any(raw.get(k) for k in day_keys):
+                raise ValueError(
+                    f"bucket.lifecycle_rules[{index}] needs at least one of: "
+                    f"{', '.join(day_keys)}"
+                )
+            days = {}
+            for key in day_keys:
+                value = raw.get(key)
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                    raise ValueError(
+                        f"bucket.lifecycle_rules[{index}].{key} must be a whole "
+                        f"number of days, 1 or more (got {value!r})"
+                    )
+                days[key] = Duration.days(value)
+            rules.append(
+                s3.LifecycleRule(
+                    id=raw.get("id") or f"rule-{index + 1}",
+                    enabled=raw.get("enabled", True),
+                    prefix=raw.get("prefix") or None,
+                    expiration=days.get("expiration_days"),
+                    noncurrent_version_expiration=days.get(
+                        "noncurrent_version_expiration_days"
+                    ),
+                    abort_incomplete_multipart_upload_after=days.get(
+                        "abort_incomplete_multipart_upload_days"
+                    ),
+                )
+            )
+        return rules
 
     def is_versioned(self) -> bool:
         """returns if this bucket is configured for versioning"""
