@@ -47,6 +47,45 @@ Actions granted:
 { "s3": "delete", "bucket": "my-bucket" }
 ```
 
+`delete` without a `prefix` is limited to `.png` objects.
+
+### Limiting an S3 grant to a key prefix
+
+Add `prefix` (a string, or a list of strings) to limit the grant to the objects under that
+key prefix. The prefix is relative, with no leading `/` and no `*`.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `prefix` | string or list | No | Key prefix such as `public/`. Object permissions apply to `bucket/<prefix>*` only. |
+
+```json
+{ "s3": "read",   "bucket": "{{SITE_BUCKET_NAME}}", "prefix": "public/" }
+{ "s3": "write",  "bucket": "{{SITE_BUCKET_NAME}}", "prefix": ["public/", "uploads/"] }
+{ "s3": "delete", "bucket": "{{SITE_BUCKET_NAME}}", "prefix": "public/" }
+```
+
+- With a `prefix`, `delete` covers every file type under the prefix (not only `.png`), so
+  use it only where the Lambda should be able to delete any file there.
+- `s3:ListBucket` (read) and the bucket-level multipart actions (write) stay on the bucket
+  itself, because S3 evaluates them against the bucket.
+- A scoped and an unscoped grant on the same bucket get different statement ids.
+
+---
+
+## CloudFront
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `cloudfront` | string | Yes | Action: `invalidate` |
+| `distribution` | string | No | Distribution id or `*` (default: `*`, every distribution in the account) |
+
+```json
+{ "cloudfront": "invalidate" }
+{ "cloudfront": "invalidate", "distribution": "E123ABC456" }
+```
+
+`invalidate` grants `cloudfront:CreateInvalidation`.
+
 ---
 
 ## Cognito IDP

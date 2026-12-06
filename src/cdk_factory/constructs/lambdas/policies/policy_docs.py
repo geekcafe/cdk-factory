@@ -694,6 +694,27 @@ class PolicyDocuments:
             )
         return structured
 
+    @staticmethod
+    def _s3_prefixes(permission: dict) -> list[str]:
+        """The ``prefix`` of an S3 permission as a list (empty when not given).
+
+        ``prefix`` is a key prefix such as ``"public/"`` or a list of them. It
+        must be relative: no leading ``/`` and no ``*``.
+        """
+        raw = permission.get("prefix")
+        if raw in (None, "", []):
+            return []
+        prefixes = [raw] if isinstance(raw, str) else list(raw)
+        for prefix in prefixes:
+            if not isinstance(prefix, str) or not prefix.strip():
+                raise ValueError(f"S3 permission prefix must be text: {permission}")
+            if prefix.startswith("/") or "*" in prefix:
+                raise ValueError(
+                    f"S3 permission prefix must be relative and without '*' "
+                    f"(for example 'public/'): {permission}"
+                )
+        return prefixes
+
     def _get_structured_permission(self, permission: dict) -> dict | None:
         """Handle structured permission format.
 
@@ -705,6 +726,8 @@ class PolicyDocuments:
             {"s3":       "read",  "bucket": "my-bucket-name"}
             {"s3":       "write", "bucket": "{{S3_WORKLOAD_BUCKET_NAME}}"}
             {"s3":       "delete","bucket": "my-bucket-name"}
+            {"s3":       "write", "bucket": "my-bucket", "prefix": "public/"}
+            {"cloudfront": "invalidate", "distribution": "*"}
             {"lambda":   "invoke","function": "*"}
             {"events":   "read"}
             {"events":   "manage"}
@@ -777,20 +800,56 @@ class PolicyDocuments:
                 )
                 return None
 
+            prefixes = self._s3_prefixes(permission)
             bucket_slug = self._make_sid_slug(bucket)
+            # A prefix-scoped grant gets its own SID so it never collides with an
+            # unscoped (or differently scoped) grant on the same bucket.
+            prefix_slug = self._make_sid_slug("/".join(prefixes)) if prefixes else ""
+            slug = f"{bucket_slug}{prefix_slug}"
             if action == "read":
-                return self.__s3_read_permissions(bucket, sid=f"S3Read{bucket_slug}")
+                return self.__s3_read_permissions(
+                    bucket, sid=f"S3Read{slug}", prefixes=prefixes
+                )
             elif action == "write":
-                return self.__s3_write_permissions(bucket, sid=f"S3Write{bucket_slug}")
+                return self.__s3_write_permissions(
+                    bucket, sid=f"S3Write{slug}", prefixes=prefixes
+                )
             elif action == "delete":
                 return self.__s3_delete_permissions(
-                    bucket, sid=f"S3Delete{bucket_slug}"
+                    bucket, sid=f"S3Delete{slug}", prefixes=prefixes
                 )
             else:
                 raise ValueError(
                     f"Unknown S3 action '{action}'. Valid: read, write, delete"
                 )
 
+        # CloudFront structured permissions
+        if "cloudfront" in permission:
+            action = permission["cloudfront"]
+            if action != "invalidate":
+                raise ValueError(
+                    f"Unknown cloudfront action '{action}'. Valid: invalidate"
+                )
+            distribution = permission.get("distribution", "*")
+            resolver = self._get_resource_resolver()
+            account = resolver.get_aws_account()
+            # CloudFront is a global service: the ARN has no region.
+            arn = f"arn:aws:cloudfront::{account}:distribution/{distribution}"
+            dist_slug = (
+                "All" if distribution == "*" else self._make_sid_slug(distribution)
+            )
+            return {
+                "name": "CloudFront",
+                "description": f"CloudFront cache invalidation: {distribution}",
+                "sid": f"CloudFrontInvalidate{dist_slug}",
+                "actions": ["cloudfront:CreateInvalidation"],
+                "resources": [arn],
+                "nag": {
+                    "id": "AwsSolutions-IAM5",
+                    "reason": f"CloudFront invalidation for distribution: {distribution}",
+                    "resources": [f"Resource::{arn}"],
+                },
+            }
         # Parameter Store structured permissions
         if "parameter_store" in permission:
             action = permission["parameter_store"]
@@ -1098,62 +1157,86 @@ class PolicyDocuments:
             },
         }
 
+    @staticmethod
+    def _s3_object_arns(
+        bucket_name: str, prefixes: list[str] | None, default: str = "*"
+    ) -> list[str]:
+        """Object ARNs for a bucket, limited to ``prefixes`` when given.
+
+        A prefix such as ``public/`` becomes ``arn:aws:s3:::bucket/public/*``.
+        Without prefixes the ``default`` pattern is used (``*`` = every object).
+        """
+        if not prefixes:
+            return [f"arn:aws:s3:::{bucket_name}/{default}"]
+        return [f"arn:aws:s3:::{bucket_name}/{prefix}*" for prefix in prefixes]
+
     def __s3_read_permissions(
-        self, bucket_name: str, sid: str | None = None
+        self,
+        bucket_name: str,
+        sid: str | None = None,
+        prefixes: list[str] | None = None,
     ) -> Dict[str, Any]:
+        resources = [
+            f"arn:aws:s3:::{bucket_name}",
+            *self._s3_object_arns(bucket_name, prefixes),
+        ]
         policy = {
             "name": "S3",
             "description": "S3 Read",
             "actions": ["s3:GetObject", "s3:ListBucket"],
-            "resources": [
-                f"arn:aws:s3:::{bucket_name}",
-                f"arn:aws:s3:::{bucket_name}/*",
-            ],
+            "resources": resources,
             "nag": {
                 "id": "AwsSolutions-IAM5",
                 "reason": "This wildcard permission is necessary for our use case with bucket access.",
-                "resources": [
-                    f"Resource::arn:aws:s3:::{bucket_name}",
-                    f"Resource::arn:aws:s3:::{bucket_name}/*",
-                ],
+                "resources": [f"Resource::{r}" for r in resources],
             },
         }
-
         if sid:
             policy["sid"] = sid
-
         return policy
 
     def __s3_delete_permissions(
-        self, bucket_name: str, sid: str | None = None
+        self,
+        bucket_name: str,
+        sid: str | None = None,
+        prefixes: list[str] | None = None,
     ) -> Dict[str, Any]:
+        # Without a prefix, deletes stay restricted to .png files (the long-standing
+        # default). With a prefix, any object under that prefix can be deleted, which
+        # is an explicit, scoped opt-in.
+        resources = self._s3_object_arns(bucket_name, prefixes, default="*.png")
         policy = {
             "name": "S3",
-            "description": "S3 Delete. Restricting to just .png files",
+            "description": (
+                f"S3 Delete under {', '.join(prefixes)}"
+                if prefixes
+                else "S3 Delete. Restricting to just .png files"
+            ),
             "actions": [
                 "s3:DeleteObject",
                 "s3:GetBucketLocation",
             ],
-            "resources": [
-                f"arn:aws:s3:::{bucket_name}/*.png",
-            ],
+            "resources": resources,
             "nag": {
                 "id": "AwsSolutions-IAM5",
                 "reason": "This wildcard permission is necessary for our use case with bucket access.",
-                "resources": [
-                    f"Resource::arn:aws:s3:::{bucket_name}/*.png",
-                ],
+                "resources": [f"Resource::{r}" for r in resources],
             },
         }
-
         if sid:
             policy["sid"] = sid
-
         return policy
 
     def __s3_write_permissions(
-        self, bucket_name: str, sid: str | None = None
+        self,
+        bucket_name: str,
+        sid: str | None = None,
+        prefixes: list[str] | None = None,
     ) -> Dict[str, Any]:
+        resources = [
+            f"arn:aws:s3:::{bucket_name}",
+            *self._s3_object_arns(bucket_name, prefixes),
+        ]
         policy = {
             "name": "S3",
             "description": "S3 Write",
@@ -1166,23 +1249,15 @@ class PolicyDocuments:
                 "s3:ListMultipartUploadParts",
                 "s3:GetBucketLocation",
             ],
-            "resources": [
-                f"arn:aws:s3:::{bucket_name}",
-                f"arn:aws:s3:::{bucket_name}/*",
-            ],
+            "resources": resources,
             "nag": {
                 "id": "AwsSolutions-IAM5",
                 "reason": "This wildcard permission is necessary for our use case with bucket access.",
-                "resources": [
-                    f"Resource::arn:aws:s3:::{bucket_name}",
-                    f"Resource::arn:aws:s3:::{bucket_name}/*",
-                ],
+                "resources": [f"Resource::{r}" for r in resources],
             },
         }
-
         if sid:
             policy["sid"] = sid
-
         return policy
 
     def __get_parameter_store_read_permissions(self) -> dict:
