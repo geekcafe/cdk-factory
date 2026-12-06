@@ -710,3 +710,40 @@ Auto-exports (when `auto_export: true`): `role_arn`, `role_name`
 | `devops_account` | string | — | **Required.** DevOps/pipeline account ID |
 | `ssm_resource_prefix` | string | `*` | SSM path prefix to scope read access |
 | `lambda_resource_prefix` | string | `*` | Lambda function name prefix to scope update access |
+
+---
+
+## `static_website_stack` (CloudFront options)
+
+S3 bucket plus a CloudFront distribution (origin access control), with optional DNS and
+certificate. Also registered as `cdn_stack` and `website_library_module`. The `cloudfront`
+block controls the distribution:
+
+```json
+{
+  "name": "{{WORKLOAD_NAME}}-{{DEPLOYMENT_NAMESPACE}}-site-cdn",
+  "module": "static_website_stack",
+  "bucket": { "create": true, "name": "{{SITE_BUCKET_NAME}}" },
+  "cloudfront": {
+    "origin_path": "public",
+    "enable_url_rewrite": true,
+    "restrict_to_known_hosts": true,
+    "invalidate_on_deploy": false,
+    "error_responses": [
+      { "http_status": 403, "response_page_path": "/404.html", "response_http_status": 404, "ttl": 60 }
+    ],
+    "response_headers_policy": "SecurityHeaders"
+  },
+  "dns":  { "hosted_zone_id": "{{HOSTED_ZONE_ID}}", "hosted_zone_name": "{{HOSTED_ZONE_NAME}}", "aliases": ["www.example.com"] },
+  "cert": { "domain_name": "www.example.com" }
+}
+```
+
+| `cloudfront` field | Description |
+|--------------------|-------------|
+| `origin_path` | Serve only this folder of the bucket (`"public"` serves `bucket/public/*`; the rest of the bucket is not reachable through the CDN). Cannot be combined with versioned asset deployment, which sets the folder itself. |
+| `enable_url_rewrite` | Rewrites `/about` and `/about/` to `/about/index.html` (viewer-request function). |
+| `restrict_to_known_hosts` | Only answers requests for the configured `dns.aliases`. |
+| `invalidate_on_deploy` | Invalidate the distribution when assets are deployed by this stack. |
+| `error_responses` | Custom error pages. |
+| `response_headers_policy` | A managed policy name, or a custom CORS policy. |

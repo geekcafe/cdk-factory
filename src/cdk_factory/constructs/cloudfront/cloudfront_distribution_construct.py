@@ -185,8 +185,9 @@ class CloudFrontDistributionConstruct(Construct):
 
         # Prepare origin_path - only set if we have a subdirectory
         origin_kwargs = {}
-        if self.source_bucket_sub_directory:
-            origin_kwargs["origin_path"] = f"/{self.source_bucket_sub_directory}"
+        sub_directory = self.__origin_path()
+        if sub_directory:
+            origin_kwargs["origin_path"] = f"/{sub_directory}"
 
         origin: origins.S3Origin | cloudfront.IOrigin
         if self.use_oac:
@@ -237,6 +238,30 @@ class CloudFrontDistributionConstruct(Construct):
         self.distribution = distribution
 
         return distribution
+
+    def __origin_path(self) -> str | None:
+        """
+        The bucket folder the distribution serves from, without slashes.
+
+        It is the versioned asset folder when the stack deploys versioned assets,
+        otherwise ``cloudfront.origin_path`` from the stack config (for example
+        ``"public"`` to serve only ``bucket/public/*``, which keeps the rest of
+        the bucket out of the CDN). The two cannot be combined.
+        """
+        configured = None
+        if self.stack_config and isinstance(self.stack_config, StackConfig):
+            configured = self.stack_config.dictionary.get("cloudfront", {}).get(
+                "origin_path"
+            )
+        configured = str(configured).strip("/") if configured else None
+
+        if self.source_bucket_sub_directory and configured:
+            raise ValueError(
+                "'cloudfront.origin_path' cannot be combined with versioned asset "
+                "deployment: both choose the folder CloudFront serves from. "
+                "Remove 'origin_path' or set assets.enable_versioning to false."
+            )
+        return self.source_bucket_sub_directory or configured
 
     def _error_responses(self) -> List[cloudfront.ErrorResponse]:
         """
