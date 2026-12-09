@@ -2,6 +2,18 @@
 
 All notable changes to cdk-factory are documented here.
 
+## [Unreleased]
+
+### Changed
+- **Cognito identity providers are retained by default.** Each provider in
+  `cognito.identity_providers` now gets `DeletionPolicy: Retain` and
+  `UpdateReplacePolicy: Retain`, so removing it from the config (or turning
+  `DEPLOY_SSO` off) no longer deletes it from Cognito. Set
+  `"removal_policy": "destroy"` on a provider for the old behavior. The next
+  deploy shows a policy-only diff on each provider (no replacement). The policy
+  must be deployed before a provider is removed: CloudFormation applies the
+  policy of the template already in place.
+
 ## [1.11.0] — 2026-09-09
 
 > ⚠️ **Upgrade impact:** This release makes SSM-import CloudFormation logical IDs

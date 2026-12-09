@@ -510,6 +510,7 @@ class CognitoStack(IStack, StandardizedSsmMixin):
                 provider = self._create_oidc_provider(
                     idp_name, idp_config.get("oidc", {})
                 )
+                provider.apply_removal_policy(self._identity_provider_removal_policy(idp_config))
                 self._identity_provider_resources[idp_name] = provider
             elif idp_type == "saml":
                 logger.warning(
@@ -521,6 +522,26 @@ class CognitoStack(IStack, StandardizedSsmMixin):
                     f"Unsupported identity provider type '{idp_type}' for '{idp_name}'. "
                     f"Supported types: 'oidc', 'saml'."
                 )
+
+    @staticmethod
+    def _identity_provider_removal_policy(idp_config: dict) -> cdk.RemovalPolicy:
+        """Removal policy for an identity provider. Default ``RETAIN``.
+
+        Removing a provider from the config (or turning ``DEPLOY_SSO`` off) must
+        not delete it from Cognito: the provider may be managed at runtime (by
+        API) after the stack created it, and deleting it breaks SSO sign-in.
+        CloudFormation only honors the policy already in the deployed template,
+        so it must be in place one deployment before a provider is removed.
+        Set ``"removal_policy": "destroy"`` on a provider to delete it with the stack.
+        """
+        value = str(idp_config.get("removal_policy") or "retain").strip().upper()
+        try:
+            return cdk.RemovalPolicy[value]
+        except KeyError as error:
+            raise ValueError(
+                f"Identity provider '{idp_config.get('name')}': removal_policy must be "
+                f"'retain' or 'destroy', got '{idp_config.get('removal_policy')}'."
+            ) from error
 
     def _create_oidc_provider(
         self, name: str, oidc_config: dict

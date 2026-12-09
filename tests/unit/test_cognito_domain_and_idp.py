@@ -531,6 +531,45 @@ class TestCognitoIdentityProviders:
         template.resource_count_is("AWS::Cognito::UserPoolIdentityProvider", 2)
 
 
+    def _provider_template(self, app, deployment_config, workload_config, **idp_overrides):
+        idp = {
+            "name": "AzureAD-TestTenant",
+            "type": "oidc",
+            "oidc": {
+                "client_id": "azure-client-id-123",
+                "client_secret": "test-secret-value",
+                "issuer_url": "https://login.microsoftonline.com/tenant-id-123/v2.0",
+            },
+        }
+        idp.update(idp_overrides)
+        stack_config = self._create_stack_config(
+            {"name": "test-cognito-stack", "cognito": {"user_pool_name": "test-pool", "identity_providers": [idp]}},
+            workload_config,
+        )
+        stack = CognitoStack(app, "TestStack")
+        stack.build(stack_config, deployment_config, workload_config)
+        return Template.from_stack(stack)
+
+    def test_provider_is_retained_by_default(self, app, deployment_config, workload_config):
+        """Removing a provider from the config must not delete it from Cognito."""
+        template = self._provider_template(app, deployment_config, workload_config)
+        template.has_resource(
+            "AWS::Cognito::UserPoolIdentityProvider",
+            {"DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain"},
+        )
+
+    def test_provider_can_opt_into_destroy(self, app, deployment_config, workload_config):
+        template = self._provider_template(app, deployment_config, workload_config, removal_policy="destroy")
+        template.has_resource(
+            "AWS::Cognito::UserPoolIdentityProvider",
+            {"DeletionPolicy": "Delete", "UpdateReplacePolicy": "Delete"},
+        )
+
+    def test_invalid_removal_policy_raises(self, app, deployment_config, workload_config):
+        with pytest.raises(ValueError, match="removal_policy must be"):
+            self._provider_template(app, deployment_config, workload_config, removal_policy="keep-forever")
+
+
 class TestCognitoDomainWithIdpAndClient:
     """Integration tests: domain + IdP + app client with OAuth flows together"""
 
