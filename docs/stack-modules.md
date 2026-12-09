@@ -747,3 +747,36 @@ block controls the distribution:
 | `invalidate_on_deploy` | Invalidate the distribution when assets are deployed by this stack. |
 | `error_responses` | Custom error pages. |
 | `response_headers_policy` | A managed policy name, or a custom CORS policy. |
+
+### Deploying a single-page app with its runtime config
+
+`assets` uploads a built site (`path`, relative to the project) with the stack. For a single-page app that
+reads a config file when it starts, `assets.runtime_config` writes that file at deploy time, with values from
+SSM. CloudFormation resolves the values when the stack is deployed (never during synth), so an address
+another stack exports, such as an API URL, can be used once that stack is deployed. A copy of the file in the
+build output is left out, so the generated one is the one served.
+
+```json
+"assets": {
+  "path": "../admin/dist",
+  "enable_versioning": false,
+  "runtime_config": {
+    "file": "config.json",
+    "values": { "mode": "remote" },
+    "ssm_values": { "apiBaseUrl": "/{{WORKLOAD_NAME}}/{{ENVIRONMENT}}/api/api_url" }
+  }
+},
+"cloudfront": {
+  "invalidate_on_deploy": true,
+  "error_responses": [
+    { "http_status": 403, "response_page_path": "/index.html", "response_http_status": 200, "ttl": 0 },
+    { "http_status": 404, "response_page_path": "/index.html", "response_http_status": 200, "ttl": 0 }
+  ]
+}
+```
+
+| `assets.runtime_config` field | Description |
+|-------------------------------|-------------|
+| `file` | The file name inside the site. Default `config.json`. |
+| `values` | Written as given. |
+| `ssm_values` | `key: SSM parameter name`. Each parameter must exist when the stack is deployed. |

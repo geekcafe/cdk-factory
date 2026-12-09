@@ -15,6 +15,7 @@ from aws_cdk import aws_certificatemanager as acm
 from aws_cdk import aws_route53 as route53
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment
+from aws_cdk import aws_ssm as ssm
 from aws_lambda_powertools import Logger
 
 from cdk_factory.configurations.deployment import DeploymentConfig
@@ -265,11 +266,19 @@ class StaticWebSiteStack(IStack):
         if deploy_assets and assets_path:
             logger.info(f"Deploying assets from {assets_path} to S3")
 
+            runtime_config = self.__runtime_config_source(assets_config)
+            asset_options = {}
+            if runtime_config is not None:
+                # The generated file replaces any copy of it in the build output.
+                asset_options["exclude"] = [runtime_config[0]]
+            sources = [aws_s3_deployment.Source.asset(assets_path, **asset_options)]
+            if runtime_config is not None:
+                sources.append(runtime_config[1])
             deployment_kwargs = {
                 "scope": self,
                 "id": deployment.build_resource_name("static-website-distribution"),
                 "destination_bucket": bucket,
-                "sources": [aws_s3_deployment.Source.asset(assets_path)],
+                "sources": sources,
                 "memory_limit": int(
                     deployment.config.get("distribution_lambda_memory_limit", 1024)
                 ),
@@ -307,6 +316,63 @@ class StaticWebSiteStack(IStack):
             bucket=bucket,
             cloudfront_distribution=cloudfront_distribution,
         )
+
+    def __runtime_config_source(
+        self, assets_config: Optional[Dict[str, Any]]
+    ) -> Optional[tuple]:
+        """
+        A JSON file written next to the site's files at deploy time, for settings a
+        single-page app reads when it starts (for example its API address).
+
+        Config (under ``assets``)::
+
+            "runtime_config": {
+                "file": "config.json",
+                "values": {"mode": "remote"},
+                "ssm_values": {"apiBaseUrl": "/my-app/dev/api/api_url"}
+            }
+
+        ``values`` are written as they are. ``ssm_values`` are SSM parameter names; each is
+        resolved by CloudFormation when the stack is deployed (never during synth), so a
+        value exported by another stack can be used once that stack is deployed.
+
+        Returns:
+            ``(file name, deployment source)``, or None when not configured.
+        """
+        config = (assets_config or {}).get("runtime_config")
+        if not config:
+            return None
+        if not isinstance(config, dict):
+            raise ValueError("assets.runtime_config must be an object")
+        file_name = str(config.get("file") or "config.json").strip().lstrip("/")
+        if not file_name or ".." in file_name.split("/"):
+            raise ValueError("assets.runtime_config.file must be a file name inside the site")
+        values = config.get("values", {})
+        ssm_values = config.get("ssm_values", {})
+        values = {} if values is None else values
+        ssm_values = {} if ssm_values is None else ssm_values
+        if not isinstance(values, dict) or not isinstance(ssm_values, dict):
+            raise ValueError(
+                "assets.runtime_config.values and ssm_values must be objects"
+            )
+        overlap = set(values) & set(ssm_values)
+        if overlap:
+            raise ValueError(
+                "assets.runtime_config: these keys are in both values and ssm_values: "
+                + ", ".join(sorted(overlap))
+            )
+        data: Dict[str, Any] = dict(values)
+        for key, parameter_name in ssm_values.items():
+            if not isinstance(parameter_name, str) or not parameter_name.startswith("/"):
+                raise ValueError(
+                    f"assets.runtime_config.ssm_values.{key} must be an SSM parameter "
+                    "name starting with /"
+                )
+            # A CloudFormation dynamic reference: resolved at deploy time, not at synth.
+            data[key] = ssm.StringParameter.value_for_string_parameter(
+                self, parameter_name
+            )
+        return file_name, aws_s3_deployment.Source.json_data(file_name, data)
 
     def __setup_route53_records(
         self,
