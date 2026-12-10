@@ -1,0 +1,278 @@
+"""
+MultiTenantSiteHostingStack: shared bucket, multi-tenant distribution, wildcard
+certificate and DNS record.
+
+Geek Cafe, LLC
+MIT License. See Project Root for the license information.
+"""
+import copy
+import json
+
+import aws_cdk as cdk
+import pytest
+from aws_cdk import App
+from aws_cdk.assertions import Match, Template
+
+from cdk_factory.configurations.deployment import DeploymentConfig
+from cdk_factory.configurations.stack import StackConfig
+from cdk_factory.stack_library.websites.multi_tenant_site_hosting_stack import (
+    MultiTenantSiteHostingStack,
+)
+from cdk_factory.workload.workload_factory import WorkloadConfig
+
+CONFIG = {
+    "name": "test-dev-sites-hosting",
+    "module": "multi_tenant_site_hosting",
+    "bucket": {
+        "name": "test-dev-sites",
+        "removal_policy": "retain",
+        "cors_rules": [
+            {
+                "allowed_methods": ["PUT"],
+                "allowed_origins": ["https://admin.example.com"],
+                "allowed_headers": ["*"],
+            }
+        ],
+        "lifecycle_rules": [
+            {"id": "uploads", "prefix": "uploads/", "expiration_days": 1},
+            {"id": "preview", "prefix": "_preview/", "expiration_days": 8},
+        ],
+    },
+    "sites_domain": "sites.dev.example.com",
+    "dns": {"hosted_zone_id": "Z123EXAMPLE", "hosted_zone_name": "dev.example.com"},
+    "distribution": {
+        "comment": "Shared sites",
+        "tenant_parameter": "siteId",
+        "default_root_object": "index.html",
+        "enable_url_rewrite": True,
+        "response_headers_policy": "SecurityHeaders",
+        "redirect_store": True,
+    },
+    "ssm": {
+        "exports": {
+            "distribution_id": "/test/dev/sites-hosting/distribution-id",
+            "connection_group_id": "/test/dev/sites-hosting/connection-group-id",
+            "routing_endpoint": "/test/dev/sites-hosting/routing-endpoint",
+            "sites_domain": "/test/dev/sites-hosting/sites-domain",
+            "bucket_name": "/test/dev/sites-hosting/bucket-name",
+            "redirect_store_arn": "/test/dev/sites-hosting/redirect-store-arn",
+        }
+    },
+}
+
+
+def build(tmp_path, config=None, region="us-east-1"):
+    config = copy.deepcopy(CONFIG if config is None else config)
+    app = App(outdir=str(tmp_path / "cdk.out"))
+    workload = WorkloadConfig(
+        {"workload": {"name": "test", "devops": {"name": "test"}, "paths": [str(tmp_path)]}}
+    )
+    workload.paths = [str(tmp_path)]
+    deployment = DeploymentConfig(
+        workload=workload.dictionary, deployment={"name": "dev", "environment": "dev"}
+    )
+    stack_config = StackConfig(config, workload=workload.dictionary)
+    stack = MultiTenantSiteHostingStack(
+        app, "SitesHosting", env=cdk.Environment(account="123456789012", region=region)
+    )
+    stack.build(stack_config=stack_config, deployment=deployment, workload=workload)
+    app.synth()
+    return Template.from_stack(stack)
+
+
+@pytest.fixture
+def template(tmp_path):
+    return build(tmp_path)
+
+
+def _distribution(template):
+    (resource,) = template.find_resources("AWS::CloudFront::Distribution").values()
+    return resource["Properties"]["DistributionConfig"]
+
+
+def test_distribution_is_multi_tenant_with_site_parameter(template):
+    config = _distribution(template)
+    assert config["ConnectionMode"] == "tenant-only"
+    (parameter,) = config["TenantConfig"]["ParameterDefinitions"]
+    assert parameter["Name"] == "siteId"
+    assert parameter["Definition"]["StringSchema"]["Required"] is True
+    (origin,) = config["Origins"]
+    assert origin["OriginPath"] == "/sites/{{siteId}}/public"
+    assert config["DefaultRootObject"] == "index.html"
+    assert config["DefaultCacheBehavior"]["ViewerProtocolPolicy"] == "redirect-to-https"
+    assert config["ViewerCertificate"]["SslSupportMethod"] == "sni-only"
+
+
+def test_no_tenants_are_created(template):
+    template.resource_count_is("AWS::CloudFront::DistributionTenant", 0)
+
+
+def test_one_connection_group(template):
+    template.resource_count_is("AWS::CloudFront::ConnectionGroup", 1)
+
+
+def test_wildcard_certificate(template):
+    template.has_resource_properties(
+        "AWS::CertificateManager::Certificate",
+        {"DomainName": "*.sites.dev.example.com", "ValidationMethod": "DNS"},
+    )
+
+
+def test_wildcard_record_points_at_routing_endpoint(template):
+    template.has_resource_properties(
+        "AWS::Route53::RecordSet",
+        {
+            "Name": "*.sites.dev.example.com.",
+            "Type": "CNAME",
+            "HostedZoneId": "Z123EXAMPLE",
+            "ResourceRecords": [
+                {"Fn::GetAtt": [Match.string_like_regexp("SitesConnectionGroup"), "RoutingEndpoint"]}
+            ],
+        },
+    )
+
+
+def test_bucket_is_private_and_uses_config(template):
+    template.resource_count_is("AWS::S3::Bucket", 1)
+    (bucket,) = template.find_resources("AWS::S3::Bucket").values()
+    props = bucket["Properties"]
+    assert props["PublicAccessBlockConfiguration"]["BlockPublicAcls"] is True
+    assert props["CorsConfiguration"]["CorsRules"][0]["AllowedMethods"] == ["PUT"]
+    rules = {r["Id"]: r for r in props["LifecycleConfiguration"]["Rules"]}
+    assert rules["uploads"]["Prefix"] == "uploads/"
+    assert rules["uploads"]["ExpirationInDays"] == 1
+    assert rules["preview"]["Prefix"] == "_preview/"
+    assert rules["preview"]["ExpirationInDays"] == 8
+    assert bucket["DeletionPolicy"] == "Retain"
+
+
+def test_origin_access_control(template):
+    template.has_resource_properties(
+        "AWS::CloudFront::OriginAccessControl",
+        {
+            "OriginAccessControlConfig": Match.object_like(
+                {
+                    "OriginAccessControlOriginType": "s3",
+                    "SigningBehavior": "always",
+                    "SigningProtocol": "sigv4",
+                }
+            )
+        },
+    )
+    (origin,) = _distribution(template)["Origins"]
+    assert "Fn::GetAtt" in origin["OriginAccessControlId"]
+
+
+def test_bucket_policy_reads_only_sites_folder_for_this_distribution(template):
+    policies = list(template.find_resources("AWS::S3::BucketPolicy").values())
+    statements = [
+        s
+        for p in policies
+        for s in p["Properties"]["PolicyDocument"]["Statement"]
+        if s.get("Principal") == {"Service": "cloudfront.amazonaws.com"}
+    ]
+    (statement,) = statements
+    assert statement["Action"] == "s3:GetObject"
+    assert json.dumps(statement["Resource"]).count("/sites/*") == 1
+    source_arn = json.dumps(statement["Condition"]["StringEquals"]["AWS:SourceArn"])
+    assert "distribution" in source_arn
+    assert "SitesDistribution" in source_arn
+    assert "distribution/*" not in source_arn
+
+
+def test_function_and_key_value_store(template):
+    template.resource_count_is("AWS::CloudFront::KeyValueStore", 1)
+    template.has_resource_properties(
+        "AWS::CloudFront::Function",
+        {
+            "FunctionConfig": Match.object_like(
+                {"Runtime": "cloudfront-js-2.0", "KeyValueStoreAssociations": Match.any_value()}
+            ),
+            "FunctionCode": Match.string_like_regexp("kvs.get"),
+        },
+    )
+    (association,) = _distribution(template)["DefaultCacheBehavior"]["FunctionAssociations"]
+    assert association["EventType"] == "viewer-request"
+
+
+def test_no_store_when_redirect_store_is_false(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["redirect_store"] = False
+    del config["ssm"]["exports"]["redirect_store_arn"]
+    template = build(tmp_path, config)
+    template.resource_count_is("AWS::CloudFront::KeyValueStore", 0)
+    template.resource_count_is("AWS::CloudFront::Function", 1)
+
+
+def test_no_function_when_nothing_to_do(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["redirect_store"] = False
+    config["distribution"]["enable_url_rewrite"] = False
+    del config["ssm"]["exports"]["redirect_store_arn"]
+    template = build(tmp_path, config)
+    template.resource_count_is("AWS::CloudFront::Function", 0)
+    assert "FunctionAssociations" not in _distribution(template)["DefaultCacheBehavior"]
+
+
+def test_security_headers_policy_is_attached(template):
+    assert _distribution(template)["DefaultCacheBehavior"]["ResponseHeadersPolicyId"]
+
+
+def test_ssm_exports(template):
+    names = {
+        p["Properties"]["Name"]
+        for p in template.find_resources("AWS::SSM::Parameter").values()
+    }
+    assert names == set(CONFIG["ssm"]["exports"].values())
+
+
+def test_unknown_export_key_is_rejected(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["ssm"]["exports"]["nope"] = "/x"
+    with pytest.raises(ValueError, match="nope"):
+        build(tmp_path, config)
+
+
+def test_redirect_store_export_needs_the_store(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["redirect_store"] = False
+    with pytest.raises(ValueError, match="redirect_store"):
+        build(tmp_path, config)
+
+
+@pytest.mark.parametrize(
+    "path, key",
+    [
+        (("sites_domain",), "sites_domain"),
+        (("dns", "hosted_zone_id"), "dns.hosted_zone_id"),
+        (("dns", "hosted_zone_name"), "dns.hosted_zone_name"),
+    ],
+)
+def test_missing_required_values_raise(tmp_path, path, key):
+    config = copy.deepcopy(CONFIG)
+    target = config
+    for part in path[:-1]:
+        target = target[part]
+    del target[path[-1]]
+    with pytest.raises(ValueError, match=key):
+        build(tmp_path, config)
+
+
+def test_other_region_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="us-east-1"):
+        build(tmp_path, region="eu-west-1")
+
+
+def test_unsupported_response_headers_policy_is_rejected(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["response_headers_policy"] = "Other"
+    with pytest.raises(ValueError, match="response_headers_policy"):
+        build(tmp_path, config)
+
+
+def test_same_config_gives_same_template(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = build(tmp_path / "a").to_json()
+    second = build(tmp_path / "b").to_json()
+    assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)

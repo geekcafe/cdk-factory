@@ -31,6 +31,7 @@ class StackFactory:
         "ecs_service_stack": "ECS service with auto-scaling and load balancing",
         "lambda_stack": "Lambda function for serverless compute",
         "api_gateway_stack": "API Gateway for REST API endpoints",
+        "multi_tenant_site_hosting": "Shared site hosting with a multi-tenant CloudFront distribution and one bucket",
         "cloudfront_stack": "CloudFront CDN distribution",
         "monitoring_stack": "CloudWatch monitoring, alarms, and dashboards",
         "ecr_stack": "Elastic Container Registry for Docker images",

@@ -780,3 +780,131 @@ build output is left out, so the generated one is the one served.
 | `file` | The file name inside the site. Default `config.json`. |
 | `values` | Written as given. |
 | `ssm_values` | `key: SSM parameter name`. Each parameter must exist when the stack is deployed. |
+
+---
+
+## `multi_tenant_site_hosting`
+
+Shared hosting for many sites. One private bucket holds every site, each in its own folder. One
+CloudFront multi-tenant distribution serves them all. The application creates one distribution tenant
+per site at run time. This module creates no tenants.
+
+The stack must be deployed in `us-east-1`, because CloudFront certificates must be there. Any other region
+raises a `ValueError`.
+
+```json
+{
+  "name": "{{WORKLOAD_NAME}}-{{ENVIRONMENT}}-sites-hosting",
+  "module": "multi_tenant_site_hosting",
+  "bucket": {
+    "name": "{{WORKLOAD_NAME}}-{{ENVIRONMENT}}-sites",
+    "removal_policy": "retain",
+    "cors_rules": [
+      { "allowed_methods": ["PUT"], "allowed_origins": ["https://admin.example.com"], "allowed_headers": ["*"] }
+    ],
+    "lifecycle_rules": [
+      { "id": "uploads", "prefix": "uploads/", "expiration_days": 1 },
+      { "id": "preview", "prefix": "_preview/", "expiration_days": 8 }
+    ]
+  },
+  "sites_domain": "sites.dev.example.com",
+  "dns": { "hosted_zone_id": "{{HOSTED_ZONE_ID}}", "hosted_zone_name": "{{HOSTED_ZONE_NAME}}" },
+  "distribution": {
+    "comment": "Shared hosting for published sites",
+    "origin_path_template": "/sites/{{siteId}}/public",
+    "tenant_parameter": "siteId",
+    "default_root_object": "index.html",
+    "enable_url_rewrite": true,
+    "response_headers_policy": "SecurityHeaders",
+    "redirect_store": true
+  },
+  "ssm": {
+    "exports": {
+      "distribution_id": "/my-app/dev/sites-hosting/distribution-id",
+      "connection_group_id": "/my-app/dev/sites-hosting/connection-group-id",
+      "routing_endpoint": "/my-app/dev/sites-hosting/routing-endpoint",
+      "sites_domain": "/my-app/dev/sites-hosting/sites-domain",
+      "bucket_name": "/my-app/dev/sites-hosting/bucket-name",
+      "redirect_store_arn": "/my-app/dev/sites-hosting/redirect-store-arn"
+    }
+  }
+}
+```
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `bucket` | yes | Same fields as `bucket_stack` (`name`, `removal_policy`, `cors_rules`, `lifecycle_rules`). The bucket is private, blocks public access and requires SSL. |
+| `sites_domain` | yes | The domain under which each site gets a default address, for example `my-site.sites.dev.example.com`. |
+| `dns.hosted_zone_id`, `dns.hosted_zone_name` | yes | The hosted zone that holds `sites_domain`. |
+| `distribution.origin_path_template` | no | Default `/sites/{{<tenant_parameter>}}/public`. The `{{siteId}}` part is filled in by each tenant. |
+| `distribution.tenant_parameter` | no | Name of the one required tenant parameter. Default `siteId`. |
+| `distribution.default_root_object` | no | Default `index.html`. |
+| `distribution.enable_url_rewrite` | no | Default `true`. Maps `/about` and `/about/` to `/about/index.html`. |
+| `distribution.response_headers_policy` | no | `SecurityHeaders` (default) or empty for none. Other names raise a `ValueError`. |
+| `distribution.redirect_store` | no | Default `false`. Creates a CloudFront KeyValueStore. The viewer-request function looks up the request host there and, if there is an entry, answers with a 301 redirect to the stored host. |
+| `ssm.exports` | no | `key: SSM parameter name`. Keys: `distribution_id`, `connection_group_id`, `routing_endpoint`, `sites_domain`, `bucket_name`, `redirect_store_arn`. An unknown key raises a `ValueError`. `redirect_store_arn` needs `redirect_store` to be `true`. |
+
+A missing `sites_domain`, `dns.hosted_zone_id` or `dns.hosted_zone_name` raises a `ValueError` that names the key.
+
+### What it creates
+
+- A private S3 bucket.
+- An ACM certificate for `*.<sites_domain>`, validated by DNS in the hosted zone.
+- A CloudFront connection group.
+- An origin access control (S3, SigV4, always sign).
+- A multi-tenant distribution (`ConnectionMode: tenant-only`) with one required tenant parameter, one S3 origin
+  whose origin path holds the parameter, the wildcard certificate (SNI), and the response headers policy.
+- A viewer-request function (clean URLs, and host redirects when `redirect_store` is on) and, when
+  `redirect_store` is on, the KeyValueStore it reads.
+- A bucket policy statement that lets `cloudfront.amazonaws.com` run `s3:GetObject` on `<bucket>/sites/*`,
+  only for this distribution.
+- A wildcard `CNAME` record `*.<sites_domain>` that points at the connection group's routing endpoint.
+- The SSM parameters in `ssm.exports`.
+
+Nothing is looked up in AWS during synth. Values that are known only at deploy time are CloudFormation
+references.
+
+### Bucket layout
+
+Published files of a site live under `sites/<site id>/public/`. The origin path limits the CDN to that
+folder. Keep temporary files outside `sites/`, for example `uploads/<site id>/` and `_preview/<site id>/`,
+so S3 lifecycle rules can match a fixed prefix.
+
+### Check before the first deploy
+
+The bucket policy condition uses the ARN of the multi-tenant distribution:
+`arn:aws:cloudfront::<account>:distribution/<distribution id>`. The CloudFront guide does not state the
+`AWS:SourceArn` form for tenants. If the first tenant gets a 403 from S3, check which ARN CloudFront sends. Do
+not widen the condition to `distribution/*` without a reason.
+
+A disabled tenant may still be billed. Check the per-tenant price before launch.
+
+### What the application does at run time
+
+The application reads the exported distribution id and connection group id from SSM. For each site it:
+
+1. Creates a distribution tenant on that distribution and connection group, with the `siteId` parameter set to
+   the site id and the default address `<name>.<sites_domain>` as its domain.
+2. Writes custom domains and their DNS records as the user adds them.
+3. When `redirect_store` is on, writes one entry per non-primary host name (`host` to `primary host`) in the
+   KeyValueStore. The `cloudfront-keyvaluestore` client signs with SigV4A, which needs `awscrt`.
+4. Invalidates one tenant after a publish.
+
+### IAM actions an application needs
+
+Action names are from the AWS Service Authorization Reference.
+
+| Purpose | Actions | Resource |
+|---------|---------|----------|
+| Create, change and remove tenants | `cloudfront:CreateDistributionTenant`, `cloudfront:UpdateDistributionTenant`, `cloudfront:DeleteDistributionTenant` | `arn:aws:cloudfront::<account>:distribution-tenant/*`, plus the distribution and the connection group for create and update |
+| Read tenants | `cloudfront:GetDistributionTenant`, `cloudfront:GetDistributionTenantByDomain`, `cloudfront:ListDistributionTenants` | the same tenant ARN (list cannot be scoped below the account) |
+| Refresh one tenant | `cloudfront:CreateInvalidationForDistributionTenant`, `cloudfront:GetInvalidationForDistributionTenant` | the tenant ARN |
+| Read the connection group | `cloudfront:GetConnectionGroup` | `arn:aws:cloudfront::<account>:connection-group/<id>` |
+| Redirect entries (control plane) | `cloudfront:DescribeKeyValueStore` | `arn:aws:cloudfront::<account>:key-value-store/<name>` |
+| Redirect entries (data plane) | `cloudfront-keyvaluestore:DescribeKeyValueStore`, `cloudfront-keyvaluestore:GetKey`, `cloudfront-keyvaluestore:PutKey`, `cloudfront-keyvaluestore:DeleteKey`, `cloudfront-keyvaluestore:ListKeys` | the key-value-store ARN |
+| Custom domain DNS records | `route53:ChangeResourceRecordSets`, `route53:ListResourceRecordSets` | `arn:aws:route53:::hostedzone/<zone id>` |
+| Wait for a DNS change | `route53:GetChange` | `arn:aws:route53:::change/*` |
+| Site files | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` | `arn:aws:s3:::<bucket>/sites/*/public/*`, `arn:aws:s3:::<bucket>/uploads/*`, `arn:aws:s3:::<bucket>/_preview/*` |
+
+`cdk-factory`'s structured `s3` permission rejects `*` inside a prefix, so grants like `sites/*/public/*` use
+the generic permission form (`name`, `sid`, `actions`, `resources`).

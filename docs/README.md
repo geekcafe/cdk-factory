@@ -130,7 +130,7 @@ Reference it in config (name is the literal CloudFormation stack name):
 ## Documentation
 
 - [Configuration Reference](configuration-reference.md) — Full config.json schema, `__inherits__` with directories, stack-level defaults, `lambda_config_paths`, post-build snapshots
-- [Stack Modules](stack-modules.md) — Per-module config reference (lambda defaults, auto_name, SQS auto-discovery)
+- [Stack Modules](stack-modules.md) — Per-module config reference (lambda defaults, auto_name, SQS auto-discovery, `multi_tenant_site_hosting`)
 - [Pipeline Commands](pipeline-commands.md) — CI/CD CLI modules: unified orchestrator, Docker build/tag/push, unit tests, SSM publish, Lambda updates, CodeArtifact publishing
 - [Naming & SSM](naming-and-ssm.md) — Declarative stack naming, SSM parameter conventions
 - [Event Bus Infrastructure](event-bus-infrastructure.md) — generalized event ingress → EventBridge spine → multi-lane fan-out (AppSync realtime + Slack/SNS for critical), the public ingress route, the DynamoDB event table, and the shared-secret seeder; carries the "Implementing in a new project" runbook
