@@ -166,8 +166,11 @@ class LambdaConstruct(Construct):
             )
 
         if len(layers) > 1:
+            # Keep the configured order: Lambda extracts layers in order and a
+            # later layer overwrites an earlier one's files. A set's order
+            # follows object identity and changes between synths.
             logger.info("Multiple layers, removing duplicates")
-            layers = list(set(layers))
+            layers = list(dict.fromkeys(layers))
 
         if len(layers) > 5:
             raise ValueError(
