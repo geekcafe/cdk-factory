@@ -377,6 +377,69 @@ class LambdaFunctionUtilities:
                     if os.path.isdir(meta_path):
                         shutil.rmtree(meta_path, ignore_errors=True)
 
+    def install_layer_requirements(
+        self,
+        layer_root: str,
+        requirement_files: Sequence[str],
+        runtime: aws_lambda.Runtime | None = None,
+        architecture: aws_lambda.Architecture | None = None,
+        exclude_packages: Sequence[str] | None = None,
+    ) -> str:
+        """Install requirements into ``<layer_root>/python``, the layout Lambda expects.
+
+        Fetches Linux wheels for the runtime and architecture (so native ``.so``
+        files work on Lambda whatever the build host is), runs any CodeArtifact
+        logins first, then prunes the packages the runtime already provides.
+
+        Args:
+            layer_root: Directory that becomes the layer's root.
+            requirement_files: The requirements files to install.
+            runtime: Lambda runtime. Defaults to Python 3.12.
+            architecture: Lambda architecture. Defaults to x86_64.
+            exclude_packages: Packages to prune after install. ``None`` prunes
+                boto3 and botocore; an empty list prunes nothing.
+
+        Returns:
+            The ``python`` directory the packages were installed into.
+
+        Examples:
+            >>> utils.install_layer_requirements("/tmp/layer", ["requirements.txt"])
+            '/tmp/layer/python'
+        """
+        effective_runtime = runtime or aws_lambda.Runtime.PYTHON_3_12
+        effective_architecture = architecture or aws_lambda.Architecture.X86_64
+        python_version, platform_tag = resolve_pip_target_platform(
+            effective_runtime, effective_architecture
+        )
+        prune_packages = (
+            exclude_packages
+            if exclude_packages is not None
+            else DEFAULT_RUNTIME_PROVIDED_PACKAGES
+        )
+        layer_target = os.path.join(layer_root, "python")
+
+        # Pip creates the target directory if it does not exist.
+        for file in requirement_files:
+            pipeline_config: PipelineConfig = PipelineConfig(
+                self.deployment.pipeline, self.deployment.workload
+            )
+            for login in pipeline_config.code_artifact_logins():
+                try:
+                    logger.info(f"Executing CodeArtifact login: {login}")
+                    subprocess.check_call(login.split())
+                except subprocess.CalledProcessError as e:
+                    # Continue with other logins or the pip install.
+                    logger.warning(f"CodeArtifact login failed (continuing): {e}")
+            self._pip_install_requirement(
+                requirement_file=file,
+                target_dir=layer_target,
+                python_version=python_version,
+                platform_tag=platform_tag,
+            )
+
+        self._prune_runtime_provided_packages(layer_target, prune_packages)
+        return layer_target
+
     # NOTE: This layer build dir is intentionally NOT made per-invocation unique
     # like the asset build dir in create(). It lives under the project root at
     # ".lambda_dependencies/<lambda_relative_directory>" (keyed on the lambda
@@ -426,44 +489,13 @@ class LambdaFunctionUtilities:
         if not os.path.exists(output_dir):
             os.makedirs(output_dir, exist_ok=True)
 
-        # Derive Linux-correct pip target platform from the configured runtime.
-        effective_runtime = runtime or aws_lambda.Runtime.PYTHON_3_12
-        effective_architecture = architecture or aws_lambda.Architecture.X86_64
-        python_version, platform_tag = resolve_pip_target_platform(
-            effective_runtime, effective_architecture
+        self.install_layer_requirements(
+            layer_root=output_dir,
+            requirement_files=requirement_files,
+            runtime=runtime,
+            architecture=architecture,
+            exclude_packages=exclude_packages,
         )
-        prune_packages = (
-            exclude_packages
-            if exclude_packages is not None
-            else DEFAULT_RUNTIME_PROVIDED_PACKAGES
-        )
-        layer_target = os.path.join(output_dir, "python")
-
-        # Install requirements for layer in the output_dir/python
-        # Note: Pip will create the output dir if it does not exist
-        for file in requirement_files:
-            pipelineConfig: PipelineConfig = PipelineConfig(
-                self.deployment.pipeline, self.deployment.workload
-            )
-            logins = pipelineConfig.code_artifact_logins()
-
-            for login in logins:
-                commands = login.split()
-                try:
-                    logger.info(f"Executing CodeArtifact login: {login}")
-                    subprocess.check_call(commands)
-                except subprocess.CalledProcessError as e:
-                    logger.warning(f"CodeArtifact login failed (continuing): {e}")
-                    # Continue with other logins or pip install
-            self._pip_install_requirement(
-                requirement_file=file,
-                target_dir=layer_target,
-                python_version=python_version,
-                platform_tag=platform_tag,
-            )
-
-        # Prune runtime-provided packages (boto3/botocore) from the layer target.
-        self._prune_runtime_provided_packages(layer_target, prune_packages)
 
         # make sure we have some files in the output dir
         if os.path.exists(f"{output_dir}/python"):

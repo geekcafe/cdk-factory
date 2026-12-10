@@ -384,6 +384,59 @@ Stack-level `additional_permissions` and `additional_environment_variables` are 
 }
 ```
 
+### Shared Layers
+
+To use a layer from `lambda_layer_stack`, reference it with `ssm_layer_arns`. Give the function no `requirements.txt` of its own. CloudFormation reads the ARN at deploy time.
+
+```json
+{
+  "name": "my-function",
+  "include_power_tools_layer": false,
+  "ssm_layer_arns": [
+    { "name": "dependencies", "ssm_path": "/my-app/dev/lambda-layers/dependencies/arn" }
+  ]
+}
+```
+
+If the layer installs `aws-lambda-powertools`, set `include_power_tools_layer` to `false`. Otherwise the public Powertools V2 layer is attached after it and overwrites its files.
+
+---
+
+## `lambda_layer_stack`
+
+Builds Lambda layers from requirements files. Many functions that share dependencies can reference one layer instead of each vendoring a copy. Function packages stay small, and so does `cdk.out`. With CDK Pipelines, the whole `cdk.out` is the input artifact for every CloudFormation action, and those actions accept at most 256 MB.
+
+```json
+{
+  "name": "{{WORKLOAD_NAME}}-{{DEPLOYMENT_NAMESPACE}}-lambda-layers",
+  "module": "lambda_layer_stack",
+  "ssm": { "namespace": "{{WORKLOAD_NAME}}/{{DEPLOYMENT_NAMESPACE}}/lambda-layers" },
+  "lambda_layers": [
+    {
+      "name": "dependencies",
+      "description": "Packages shared by the API functions",
+      "requirements_file": "./src/layers/dependencies/requirements.txt",
+      "runtime": "python3.12",
+      "architecture": "x86_64"
+    }
+  ]
+}
+```
+
+| Property | Type | Description |
+|---|---|---|
+| `lambda_layers[].name` | string | Layer name, also the SSM path segment |
+| `lambda_layers[].requirements_file` | string | Requirements file (absolute, or relative to the workload paths) |
+| `lambda_layers[].runtime` | string | Default `python3.12`. Sets the pip target and the compatible runtime |
+| `lambda_layers[].architecture` | string | `x86_64` (default) or `arm64`. Sets the pip platform (manylinux) |
+| `lambda_layers[].exclude_packages` | array | Pruned after install. Default `["boto3", "botocore"]`; `[]` keeps everything |
+| `lambda_layers[].removal_policy` | string | `retain` (default) or `destroy` for replaced layer versions |
+
+- Each version ARN is written to `/{ssm.namespace}/{name}/arn`. Without a namespace, the path is `/{workload}/{environment}/lambda-layers/{name}/arn`.
+- Deploy this stack in a stage before the functions that use it.
+- Bytecode and `python/bin` are left out of the asset, so the same packages give the same asset hash. A new layer version is published only when the installed packages change.
+- Replaced versions are retained by default. In a pipeline, the function stacks deploy later, and until then they still reference the previous version (also for a rollback). Retained versions count toward the account's Lambda code storage, so delete old ones from time to time.
+
 ---
 
 ## `api_gateway_stack`

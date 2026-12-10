@@ -521,7 +521,11 @@ class LambdaFunctionConfig(EnhancedBaseConfig):
 
     @property
     def ssm_layer_arns(self) -> list[dict]:
-        """SSM parameter paths for Lambda layer ARNs resolved at synth time"""
+        """Layers whose version ARN is read from SSM (``[{name, ssm_path}]``).
+
+        CloudFormation resolves each parameter at deploy time; nothing is
+        looked up during synth. ``lambda_layer_stack`` writes these parameters.
+        """
         if self.__config and isinstance(self.__config, dict):
             return self.__config.get("ssm_layer_arns", [])
 

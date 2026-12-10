@@ -4,6 +4,18 @@ All notable changes to cdk-factory are documented here.
 
 ## [Unreleased]
 
+### Added
+- **`lambda_layer_stack`**: builds Lambda layers from requirements files
+  (Linux wheels for the runtime and architecture, boto3/botocore pruned) and
+  writes each version ARN to SSM. Functions reference it with `ssm_layer_arns`,
+  so many functions can share one copy of their dependencies and `cdk.out`
+  stays under the CodePipeline artifact limit. See `docs/stack-modules.md`.
+
+### Fixed
+- **Lambda layer order is stable.** Removing duplicate layers used a `set`, so
+  a function's `Layers` order could change between synths. The configured order
+  is now kept.
+
 ### Changed
 - **Cognito identity providers are retained by default.** Each provider in
   `cognito.identity_providers` now gets `DeletionPolicy: Retain` and
