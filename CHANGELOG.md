@@ -4,6 +4,16 @@ All notable changes to cdk-factory are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Bucket `removal_policy: "retain_except_on_create"`** (`DeletionPolicy:
+  RetainExceptOnCreate`). The bucket is kept on updates and stack deletion like
+  `retain`, but when the stack's first create fails CloudFormation deletes it
+  instead of leaving an orphaned bucket whose name blocks the next deploy. Opt-in:
+  the default stays `retain`, so existing buckets get no diff. The
+  `multi_tenant_site_hosting` example uses it.
+
+## [1.20.1] — 2026-12-10
+
 ### Fixed
 - **`multi_tenant_site_hosting` deploys.** The distribution set `IPV6Enabled`,
   which CloudFront refuses on a multi-tenant distribution (400 InvalidRequest:

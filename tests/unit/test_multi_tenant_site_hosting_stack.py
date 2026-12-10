@@ -26,7 +26,7 @@ CONFIG = {
     "module": "multi_tenant_site_hosting",
     "bucket": {
         "name": "test-dev-sites",
-        "removal_policy": "retain",
+        "removal_policy": "retain_except_on_create",
         "cors_rules": [
             {
                 "allowed_methods": ["PUT"],
@@ -185,7 +185,9 @@ def test_bucket_is_private_and_uses_config(template):
     assert rules["uploads"]["ExpirationInDays"] == 1
     assert rules["preview"]["Prefix"] == "_preview/"
     assert rules["preview"]["ExpirationInDays"] == 8
-    assert bucket["DeletionPolicy"] == "Retain"
+    # Kept on update and stack delete; removed only when the first create rolls back.
+    assert bucket["DeletionPolicy"] == "RetainExceptOnCreate"
+    assert bucket["UpdateReplacePolicy"] == "Retain"
 
 
 def test_origin_access_control(template):

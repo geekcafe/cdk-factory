@@ -154,7 +154,7 @@ Auto-exports (when `auto_export: true`): `bucket_name`, `bucket_arn`
 | `encryption` | string | `s3_managed` | `s3_managed`, `kms_managed`, or `kms` |
 | `enforce_ssl` | bool | `true` | Require HTTPS |
 | `auto_delete_objects` | bool | `false` | Auto-delete on stack removal |
-| `removal_policy` | string | `retain` | `retain`, `destroy`, or `snapshot` |
+| `removal_policy` | string | `retain` | `retain`, `retain_except_on_create`, `destroy`, or `snapshot`. `retain_except_on_create` keeps the bucket like `retain`, except when the stack's first create fails: then CloudFormation deletes it instead of leaving an orphaned bucket whose name blocks the next deploy |
 | `enable_event_bridge` | bool | `false` | Send events to EventBridge |
 | `lifecycle_rules` | array | `[]` | S3 lifecycle rules |
 | `public_read_access` | bool | `false` | Public read access |
@@ -851,7 +851,7 @@ raises a `ValueError`.
   "module": "multi_tenant_site_hosting",
   "bucket": {
     "name": "{{WORKLOAD_NAME}}-{{ENVIRONMENT}}-sites",
-    "removal_policy": "retain",
+    "removal_policy": "retain_except_on_create",
     "cors_rules": [
       { "allowed_methods": ["PUT"], "allowed_origins": ["https://admin.example.com"], "allowed_headers": ["*"] }
     ],

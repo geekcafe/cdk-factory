@@ -143,7 +143,13 @@ class S3BucketConfig(EnhancedBaseConfig):
 
     @property
     def removal_policy(self) -> cdk.RemovalPolicy:
-        """The Removal policy"""
+        """The removal policy (``removal_policy``). Default ``retain``.
+
+        ``retain_except_on_create`` keeps the bucket on updates and stack
+        deletion like ``retain``, but lets CloudFormation delete it when the
+        stack's first create fails and rolls back. With plain ``retain`` that
+        rollback leaves an orphaned bucket whose name blocks the next deploy.
+        """
         value = self.config.get("removal_policy", "retain")
         if isinstance(value, str):
             value = value.lower()
@@ -152,6 +158,8 @@ class S3BucketConfig(EnhancedBaseConfig):
             return cdk.RemovalPolicy.DESTROY
         elif value == "snapshot":
             return cdk.RemovalPolicy.SNAPSHOT
+        elif value in ("retain_except_on_create", "retain_on_update_or_delete"):
+            return cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
         else:
             return cdk.RemovalPolicy.RETAIN
 
