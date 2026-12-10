@@ -3,6 +3,7 @@ Geek Cafe, LLC
 Maintainers: Eric Wilson
 MIT License.  See Project Root for the license information.
 """
+
 from typing import Any, Dict, Optional
 
 import aws_cdk
@@ -309,7 +310,8 @@ class MultiTenantSiteHostingStack(IStack):
                 default_root_object=distribution_config.get("default_root_object")
                 or "index.html",
                 http_version="http2and3",
-                ipv6_enabled=True,
+                # No ipv6_enabled, aliases or price_class: CloudFront refuses them on a
+                # multi-tenant distribution. The connection group sets IPv6 instead.
                 tenant_config=cloudfront.CfnDistribution.TenantConfigProperty(
                     parameter_definitions=[
                         cloudfront.CfnDistribution.ParameterDefinitionProperty(

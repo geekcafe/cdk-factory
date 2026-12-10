@@ -5,6 +5,7 @@ certificate and DNS record.
 Geek Cafe, LLC
 MIT License. See Project Root for the license information.
 """
+
 import copy
 import json
 
@@ -65,7 +66,13 @@ def build(tmp_path, config=None, region="us-east-1"):
     config = copy.deepcopy(CONFIG if config is None else config)
     app = App(outdir=str(tmp_path / "cdk.out"))
     workload = WorkloadConfig(
-        {"workload": {"name": "test", "devops": {"name": "test"}, "paths": [str(tmp_path)]}}
+        {
+            "workload": {
+                "name": "test",
+                "devops": {"name": "test"},
+                "paths": [str(tmp_path)],
+            }
+        }
     )
     workload.paths = [str(tmp_path)]
     deployment = DeploymentConfig(
@@ -103,6 +110,36 @@ def test_distribution_is_multi_tenant_with_site_parameter(template):
     assert config["ViewerCertificate"]["SslSupportMethod"] == "sni-only"
 
 
+def test_distribution_has_no_settings_cloudfront_refuses_for_multi_tenant(template):
+    """CloudFront answers 400 InvalidRequest for these on a multi-tenant distribution."""
+    config = _distribution(template)
+    refused = {
+        "IPV6Enabled",
+        "Aliases",
+        "PriceClass",
+        "AnycastIpListId",
+        "ContinuousDeploymentPolicyId",
+        "Staging",
+        "CNAMEs",
+    }
+    assert refused.isdisjoint(config), refused & set(config)
+    behaviors = [config["DefaultCacheBehavior"], *config.get("CacheBehaviors", [])]
+    for behavior in behaviors:
+        assert {
+            "ForwardedValues",
+            "SmoothStreaming",
+            "TrustedSigners",
+            "DefaultTTL",
+            "MaxTTL",
+            "MinTTL",
+        }.isdisjoint(behavior)
+
+
+def test_ipv6_is_set_on_the_connection_group(template):
+    (group,) = template.find_resources("AWS::CloudFront::ConnectionGroup").values()
+    assert group["Properties"]["Ipv6Enabled"] is True
+
+
 def test_no_tenants_are_created(template):
     template.resource_count_is("AWS::CloudFront::DistributionTenant", 0)
 
@@ -126,7 +163,12 @@ def test_wildcard_record_points_at_routing_endpoint(template):
             "Type": "CNAME",
             "HostedZoneId": "Z123EXAMPLE",
             "ResourceRecords": [
-                {"Fn::GetAtt": [Match.string_like_regexp("SitesConnectionGroup"), "RoutingEndpoint"]}
+                {
+                    "Fn::GetAtt": [
+                        Match.string_like_regexp("SitesConnectionGroup"),
+                        "RoutingEndpoint",
+                    ]
+                }
             ],
         },
     )
@@ -186,12 +228,17 @@ def test_function_and_key_value_store(template):
         "AWS::CloudFront::Function",
         {
             "FunctionConfig": Match.object_like(
-                {"Runtime": "cloudfront-js-2.0", "KeyValueStoreAssociations": Match.any_value()}
+                {
+                    "Runtime": "cloudfront-js-2.0",
+                    "KeyValueStoreAssociations": Match.any_value(),
+                }
             ),
             "FunctionCode": Match.string_like_regexp("kvs.get"),
         },
     )
-    (association,) = _distribution(template)["DefaultCacheBehavior"]["FunctionAssociations"]
+    (association,) = _distribution(template)["DefaultCacheBehavior"][
+        "FunctionAssociations"
+    ]
     assert association["EventType"] == "viewer-request"
 
 

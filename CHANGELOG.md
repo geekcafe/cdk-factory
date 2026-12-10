@@ -4,6 +4,16 @@ All notable changes to cdk-factory are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **`multi_tenant_site_hosting` deploys.** The distribution set `IPV6Enabled`,
+  which CloudFront refuses on a multi-tenant distribution (400 InvalidRequest:
+  "You can't specify the IsIPV6Enabled field for a multi-tenant distribution"),
+  so the stack failed to create. IPv6 is set on the connection group, as before.
+
+## [1.20.0] — 2026-12-10
+
+Also holds changes from earlier 1.1x releases that were not given their own heading.
+
 ### Added
 - **`lambda_layer_stack`**: builds Lambda layers from requirements files
   (Linux wheels for the runtime and architecture, boto3/botocore pruned) and
