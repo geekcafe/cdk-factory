@@ -4,6 +4,8 @@ All notable changes to cdk-factory are documented here.
 
 ## [Unreleased]
 
+## [1.20.2] — 2026-12-10
+
 ### Added
 - **Bucket `removal_policy: "retain_except_on_create"`** (`DeletionPolicy:
   RetainExceptOnCreate`). The bucket is kept on updates and stack deletion like
