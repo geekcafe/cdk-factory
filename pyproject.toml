@@ -19,7 +19,7 @@ dependencies = [
   "aws-lambda-powertools>=2.38.1",
   "aws-cdk-lib==2.202.0",
   "constructs",
-  "boto3_assist>=0.10.0",
+  "boto3_assist>=0.68.0",
   "boto3",
   "botocore",
   "PyYAML",
