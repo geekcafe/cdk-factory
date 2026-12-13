@@ -18,6 +18,7 @@ from aws_cdk import (
     aws_ssm as ssm,
     aws_logs as logs,
     CfnOutput,
+    Token,
 )
 from constructs import Construct
 
@@ -207,6 +208,24 @@ class MonitoringStack(IStack):
 
             logger.info(f"Created metric filter: {filter_name}")
 
+    def _check_cloudfront_region(self, alarm_name: str, alarm_config: Dict[str, Any]) -> None:
+        """Fail synth when a CloudFront alarm is placed outside us-east-1.
+
+        CloudFront publishes its metrics to us-east-1 only, so an alarm in any
+        other region never sees data and (with notBreaching) never fires.
+        """
+        metric = alarm_config.get("metric") or {}
+        if metric.get("namespace") != "AWS/CloudFront":
+            return
+        region = self.region
+        if Token.is_unresolved(region) or region == "us-east-1":
+            return
+        raise ValueError(
+            f"Alarm '{alarm_name}' uses CloudFront metrics, which exist only in "
+            f"us-east-1, but this stack deploys to '{region}'. Move the "
+            "monitoring stack to us-east-1 or remove the CloudFront alarm."
+        )
+
     def _create_alarms(self) -> None:
         """Create CloudWatch alarms"""
         alarms_config = list(self.monitoring_config.alarms)
@@ -219,6 +238,7 @@ class MonitoringStack(IStack):
                 logger.warning("Alarm name is required, skipping")
                 continue
 
+            self._check_cloudfront_region(alarm_name, alarm_config)
             # Determine alarm type
             alarm_type = alarm_config.get("type", "metric")
 

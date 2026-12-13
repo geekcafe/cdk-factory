@@ -10,16 +10,16 @@ from cdk_factory.stack_library.monitoring.monitoring_stack import MonitoringStac
 from cdk_factory.workload.workload_factory import WorkloadConfig
 
 
-def build(monitoring):
+def build(monitoring, region="us-east-1"):
     workload = WorkloadConfig({"workload": {"name": "w", "devops": {"name": "d"}}})
     deployment = DeploymentConfig(
         workload=workload.dictionary,
-        deployment={"name": "d", "environment": "dev", "account": "123456789012", "region": "us-east-1"},
+        deployment={"name": "d", "environment": "dev", "account": "123456789012", "region": region},
     )
     stack_config = StackConfig({"monitoring": monitoring}, workload=workload.dictionary)
     stack = MonitoringStack(
         App(), "M", stack_config=stack_config, deployment=deployment,
-        env=cdk.Environment(account="123456789012", region="us-east-1"),
+        env=cdk.Environment(account="123456789012", region=region),
     )
     stack.build()
     return Template.from_stack(stack)
@@ -125,3 +125,20 @@ def test_the_stack_factory_can_load_and_build_it():
     )
     module.build(stack_config=stack_config, deployment=deployment, workload=workload)
     Template.from_stack(module).resource_count_is("AWS::CloudWatch::Alarm", 1)
+
+
+def test_cloudfront_alarm_outside_us_east_1_fails_synth():
+    config = {
+        "name": "m",
+        "alarm_presets": [{"type": "cloudfront_5xx", "name": "cf", "distribution_id": "E123"}],
+    }
+    with pytest.raises(ValueError, match="us-east-1"):
+        build(config, region="eu-west-1")
+
+
+def test_non_cloudfront_alarm_outside_us_east_1_is_allowed():
+    config = {
+        "name": "m",
+        "alarm_presets": [{"type": "sqs_dlq", "name": "dlq", "queue_name": "q"}],
+    }
+    build(config, region="eu-west-1").resource_count_is("AWS::CloudWatch::Alarm", 1)

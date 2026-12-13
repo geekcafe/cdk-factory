@@ -20,6 +20,10 @@ All of these are opt-in; existing configs synthesize the same templates.
   reference), `email_from_env` on SNS topics, and `{"ssm": path}` alarm actions for
   existing topics. Alarm actions on regular alarms accept the same `{"ssm": path}`.
 
+### Fixed
+- **`monitoring_stack`**: an alarm on `AWS/CloudFront` metrics (such as the
+  `cloudfront_5xx` preset) now raises a `ValueError` at synth when the stack region is
+  not us-east-1, because those metrics exist only there and the alarm would never fire.
 ## [1.20.2] — 2026-12-10
 
 ### Added
