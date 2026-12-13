@@ -4,7 +4,7 @@ Maintainers: Eric Wilson
 MIT License.  See Project Root for the license information.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import aws_cdk
 from aws_cdk import aws_certificatemanager as acm
@@ -339,6 +339,9 @@ class MultiTenantSiteHostingStack(IStack):
                 default_cache_behavior=cloudfront.CfnDistribution.DefaultCacheBehaviorProperty(
                     **behavior
                 ),
+                custom_error_responses=self._custom_error_responses(
+                    distribution_config.get("custom_error_responses")
+                ),
                 viewer_certificate=cloudfront.CfnDistribution.ViewerCertificateProperty(
                     acm_certificate_arn=certificate.certificate_arn,
                     ssl_support_method="sni-only",
@@ -346,6 +349,31 @@ class MultiTenantSiteHostingStack(IStack):
                 ),
             ),
         )
+
+    @staticmethod
+    def _custom_error_responses(
+        config: Optional[Dict[str, Any]],
+    ) -> Optional[List[cloudfront.CfnDistribution.CustomErrorResponseProperty]]:
+        """Opt-in error pages. Without ``custom_error_responses`` nothing is set.
+
+        The page path is read from the origin, so it sits inside the tenant's
+        origin path (``/sites/<id>/public/404.html``).
+        """
+        if not config:
+            return None
+        page_path = config.get("page_path") or "/404.html"
+        if not page_path.startswith("/"):
+            raise ValueError("distribution.custom_error_responses.page_path must start with '/'")
+        codes = config.get("error_codes") or [403, 404]
+        return [
+            cloudfront.CfnDistribution.CustomErrorResponseProperty(
+                error_code=int(code),
+                response_code=int(config.get("response_code", 404)),
+                response_page_path=page_path,
+                error_caching_min_ttl=int(config.get("error_caching_min_ttl", 60)),
+            )
+            for code in codes
+        ]
 
     @staticmethod
     def _response_headers_policy_id(name: Optional[str]) -> Optional[str]:

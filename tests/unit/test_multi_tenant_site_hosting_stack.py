@@ -325,3 +325,25 @@ def test_same_config_gives_same_template(tmp_path):
     first = build(tmp_path / "a").to_json()
     second = build(tmp_path / "b").to_json()
     assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+def test_no_custom_error_responses_by_default(template):
+    assert "CustomErrorResponses" not in _distribution(template)
+
+
+def test_custom_error_responses_map_403_and_404_to_the_404_page(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["custom_error_responses"] = {"error_caching_min_ttl": 30}
+    responses = _distribution(build(tmp_path, config))["CustomErrorResponses"]
+    assert sorted(r["ErrorCode"] for r in responses) == [403, 404]
+    for response in responses:
+        assert response["ResponseCode"] == 404
+        assert response["ResponsePagePath"] == "/404.html"
+        assert response["ErrorCachingMinTTL"] == 30
+
+
+def test_custom_error_page_path_must_be_absolute(tmp_path):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["custom_error_responses"] = {"page_path": "404.html"}
+    with pytest.raises(ValueError, match="page_path"):
+        build(tmp_path, config)
