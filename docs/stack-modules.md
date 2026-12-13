@@ -224,6 +224,33 @@ Lambda function names are validated: 1–64 chars, alphanumeric + hyphens + unde
 | `additional_permissions` | array | `[]` | Permissions merged into every resource in this stack. Resource-level permissions take precedence (duplicates are skipped). |
 | `additional_environment_variables` | array | `[]` | Environment variables merged into every resource. Resource-level vars with the same `name` take precedence. |
 
+### Permission conditions (opt-in)
+
+A structured permission can carry an IAM `conditions` block. The new S3 `list` action grants `s3:ListBucket`
+on the bucket only, so a `s3:prefix` condition can limit what the function may list:
+
+```json
+{
+  "s3": "list",
+  "bucket": "{{S3_WORKLOAD_BUCKET_NAME}}",
+  "conditions": { "StringLike": { "s3:prefix": ["sites/*/public/*", "uploads/*", "_preview/*"] } }
+}
+```
+
+`conditions` is `{operator: {condition_key: value or [values]}}` and works with any structured or inline
+permission. Without it nothing changes. A conditional grant gets its own statement id.
+
+### Log retention
+
+Each function's log group keeps logs for 30 days. Change it per function with `log_retention_days`, or for a
+whole deployment with `lambda_log_retention_days` in the deployment config. The function setting wins. Values
+must be ones CloudWatch Logs supports (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827,
+2192, 2557, 2922, 3288, 3653); anything else raises a `ValueError`.
+
+```json
+{ "name": "publish-site", "log_retention_days": 90 }
+```
+
 ### `skip_stack_defaults`
 
 Any resource can opt out of stack-level merging by setting `skip_stack_defaults: true`:
@@ -725,6 +752,41 @@ CloudWatch dashboard with SNS topics and log metric filters.
 
 > SSM imports are now at the top-level `ssm` block, not inside `monitoring.ssm`.
 
+### Alarms and notifications (opt-in)
+
+`monitoring.sns_topics` creates topics. A topic can set `email_from_env`, the name of an environment variable
+that holds an address. The email subscription is added only when the variable is set at synth.
+`monitoring.alarm_presets` creates ready-made alarms. Each preset names its target directly or through SSM
+(`<key>_ssm`, resolved at deploy time with a CloudFormation dynamic reference, never looked up during synth).
+
+```json
+"monitoring": {
+  "sns_topics": [{ "name": "my-app-dev-alerts", "email_from_env": "ALARM_EMAIL" }],
+  "alarm_presets": [
+    { "type": "sqs_dlq", "name": "site-deletion-dlq", "queue_name_ssm": "/my-app/dev/sqs/site-deletion-dlq/name",
+      "actions": ["my-app-dev-alerts"] },
+    { "type": "lambda_errors", "name": "publish-errors", "function_name": "my-app-dev-publish-site",
+      "actions": ["my-app-dev-alerts"] },
+    { "type": "api_5xx", "name": "api-5xx", "api_name": "my-app-dev-api", "stage": "prod",
+      "actions": [{ "ssm": "/my-app/dev/sns/alerts/arn" }] },
+    { "type": "cloudfront_5xx", "name": "sites-5xx", "distribution_id_ssm": "/my-app/dev/sites-hosting/distribution-id",
+      "threshold": 5, "actions": ["my-app-dev-alerts"] }
+  ]
+}
+```
+
+| Type | Target key | Metric | Default threshold |
+|------|-----------|--------|-------------------|
+| `sqs_dlq` | `queue_name` | `AWS/SQS ApproximateNumberOfMessagesVisible` (Maximum, 60 s) | `> 0` |
+| `lambda_errors` | `function_name` | `AWS/Lambda Errors` (Sum, 300 s) | `> 0` |
+| `api_5xx` | `api_name`, optional `stage` | `AWS/ApiGateway 5XXError` (Sum, 300 s) | `> 0` |
+| `cloudfront_5xx` | `distribution_id` | `AWS/CloudFront 5xxErrorRate` (Average, 300 s) | `> 5` |
+
+Any preset also accepts `description`, `threshold`, `period`, `evaluation_periods`, `treat_missing_data` and
+`ok_actions`. `actions` entries are topic names created by this stack, or `{"ssm": "<parameter>"}` for an existing
+topic ARN. CloudFront metrics exist only in `us-east-1`, so deploy a stack that uses `cloudfront_5xx` there.
+Alarms created this way are named by `name`; the plain `monitoring.alarms` list is unchanged.
+
 The monitoring stack reads Lambda ARNs from SSM (via namespace imports) to build dashboard widgets automatically.
 
 ---
@@ -869,7 +931,8 @@ raises a `ValueError`.
     "default_root_object": "index.html",
     "enable_url_rewrite": true,
     "response_headers_policy": "SecurityHeaders",
-    "redirect_store": true
+    "redirect_store": true,
+    "custom_error_responses": { "page_path": "/404.html", "response_code": 404, "error_caching_min_ttl": 60 }
   },
   "ssm": {
     "exports": {
@@ -895,6 +958,7 @@ raises a `ValueError`.
 | `distribution.enable_url_rewrite` | no | Default `true`. Maps `/about` and `/about/` to `/about/index.html`. |
 | `distribution.response_headers_policy` | no | `SecurityHeaders` (default) or empty for none. Other names raise a `ValueError`. |
 | `distribution.redirect_store` | no | Default `false`. Creates a CloudFront KeyValueStore. The viewer-request function looks up the request host there and, if there is an entry, answers with a 301 redirect to the stored host. |
+| `distribution.custom_error_responses` | no | Off unless set. Maps origin errors to an error page read from the tenant's origin path (`/sites/<id>/public/404.html`). Keys: `page_path` (default `/404.html`, must start with `/`), `response_code` (default `404`), `error_codes` (default `[403, 404]`), `error_caching_min_ttl` (seconds, default `60`). S3 answers 403 for a missing key when the origin access control cannot list the bucket, so both codes are mapped. |
 | `ssm.exports` | no | `key: SSM parameter name`. Keys: `distribution_id`, `connection_group_id`, `routing_endpoint`, `sites_domain`, `bucket_name`, `redirect_store_arn`. An unknown key raises a `ValueError`. `redirect_store_arn` needs `redirect_store` to be `true`. |
 
 A missing `sites_domain`, `dns.hosted_zone_id` or `dns.hosted_zone_name` raises a `ValueError` that names the key.

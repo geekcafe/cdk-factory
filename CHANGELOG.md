@@ -4,6 +4,22 @@ All notable changes to cdk-factory are documented here.
 
 ## [Unreleased]
 
+### Added
+All of these are opt-in; existing configs synthesize the same templates.
+- **`multi_tenant_site_hosting` custom error pages**: `distribution.custom_error_responses`
+  maps origin 403/404 to a page in the tenant's origin path (default `/404.html`, status
+  404) with `error_caching_min_ttl`.
+- **Permission `conditions`**: structured and inline permissions accept an IAM
+  `conditions` block. New S3 action `list` grants `s3:ListBucket` on the bucket only, so
+  an `s3:prefix` `StringLike` condition can limit listing to given prefixes.
+- **Lambda log retention**: `log_retention_days` per function and
+  `lambda_log_retention_days` per deployment. The default stays 30 days. Unsupported
+  values raise a `ValueError`.
+- **`monitoring_stack`**: `alarm_presets` (`sqs_dlq`, `lambda_errors`, `api_5xx`,
+  `cloudfront_5xx`) with targets from config or SSM (`<key>_ssm`, deploy-time
+  reference), `email_from_env` on SNS topics, and `{"ssm": path}` alarm actions for
+  existing topics. Alarm actions on regular alarms accept the same `{"ssm": path}`.
+
 ## [1.20.2] — 2026-12-10
 
 ### Added
