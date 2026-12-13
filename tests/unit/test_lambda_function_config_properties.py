@@ -59,6 +59,7 @@ COVERED_PROPERTIES = {
     "include_power_tools_layer",
     "environment_variables",
     "log_level",
+    "log_retention_days",
     "powertools_sample_rate",
     "powertools_log_event",
     "permissions",
@@ -287,6 +288,10 @@ class TestScalarDefaults:
         assert _config().stack == "primary"
         assert _config(stack="secondary").stack == "secondary"
         assert LambdaFunctionConfig({}).stack is None
+
+    def test_log_retention_days(self):
+        assert _config().log_retention_days is None
+        assert _config(log_retention_days=7).log_retention_days == 7
 
     def test_log_level(self):
         assert _config().log_level == "INFO"

@@ -36,6 +36,31 @@ logger = Logger(__name__)
 DEFAULT_RUNTIME_PROVIDED_PACKAGES: tuple[str, ...] = ("boto3", "botocore")
 
 
+_RETENTION_BY_DAYS = {
+    1: logs.RetentionDays.ONE_DAY,
+    3: logs.RetentionDays.THREE_DAYS,
+    5: logs.RetentionDays.FIVE_DAYS,
+    7: logs.RetentionDays.ONE_WEEK,
+    14: logs.RetentionDays.TWO_WEEKS,
+    30: logs.RetentionDays.ONE_MONTH,
+    60: logs.RetentionDays.TWO_MONTHS,
+    90: logs.RetentionDays.THREE_MONTHS,
+    120: logs.RetentionDays.FOUR_MONTHS,
+    150: logs.RetentionDays.FIVE_MONTHS,
+    180: logs.RetentionDays.SIX_MONTHS,
+    365: logs.RetentionDays.ONE_YEAR,
+    400: logs.RetentionDays.THIRTEEN_MONTHS,
+    545: logs.RetentionDays.EIGHTEEN_MONTHS,
+    731: logs.RetentionDays.TWO_YEARS,
+    1096: logs.RetentionDays.THREE_YEARS,
+    1827: logs.RetentionDays.FIVE_YEARS,
+    2192: logs.RetentionDays.SIX_YEARS,
+    2557: logs.RetentionDays.SEVEN_YEARS,
+    2922: logs.RetentionDays.EIGHT_YEARS,
+    3288: logs.RetentionDays.NINE_YEARS,
+    3653: logs.RetentionDays.TEN_YEARS,
+}
+
 class LambdaFunctionUtilities:
     """
     Lambda wrapper
@@ -185,8 +210,7 @@ class LambdaFunctionUtilities:
             id=f"{id}-log-group",
             # adding a -log to it since they were originally autocreated
             # log_group_name=f"/aws/lambda/{log_name}",
-            # todo: get from config
-            retention=logs.RetentionDays.ONE_MONTH,
+            retention=self._log_retention(lambda_config),
             # todo: get from config
             removal_policy=RemovalPolicy.RETAIN,
         )
@@ -223,6 +247,24 @@ class LambdaFunctionUtilities:
         log_group.grant_write(lambda_function)
 
         return lambda_function
+
+    def _log_retention(self, lambda_config: LambdaFunctionConfig) -> logs.RetentionDays:
+        """Retention for a function's log group.
+
+        Order: the function's ``log_retention_days``, then the deployment's
+        ``lambda_log_retention_days``, then 30 days (the long-standing default).
+        """
+        days = lambda_config.log_retention_days
+        if days is None:
+            value = (self.deployment.config or {}).get("lambda_log_retention_days")
+            days = int(value) if value not in (None, "") else 30
+        retention = _RETENTION_BY_DAYS.get(days)
+        if retention is None:
+            raise ValueError(
+                f"Log retention of {days} days is not supported by CloudWatch "
+                f"Logs. Use one of: {sorted(_RETENTION_BY_DAYS)}"
+            )
+        return retention
 
     def __get_role_without_policy_updates(
         self, role: iam.Role | None

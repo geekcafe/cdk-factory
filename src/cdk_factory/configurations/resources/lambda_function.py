@@ -463,6 +463,15 @@ class LambdaFunctionConfig(EnhancedBaseConfig):
         return environment_vars
 
     @property
+    def log_retention_days(self) -> int | None:
+        """Log group retention in days (``log_retention_days``); None = not set."""
+        if self.__config and isinstance(self.__config, dict):
+            value = self.__config.get("log_retention_days")
+            if value not in (None, ""):
+                return int(value)
+        return None
+
+    @property
     def log_level(self) -> str:
         """Power Tools Log Level"""
         value = "INFO"
