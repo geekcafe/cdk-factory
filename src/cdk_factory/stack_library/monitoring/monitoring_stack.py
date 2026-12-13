@@ -6,6 +6,7 @@ MIT License. See Project Root for the license information.
 """
 
 import logging
+import os
 from typing import Dict, List, Any, Optional
 
 from aws_cdk import (
@@ -115,8 +116,14 @@ class MonitoringStack(IStack):
                 display_name=topic_config.get("display_name", topic_name),
             )
 
-            # Add subscriptions
-            subscriptions_config = topic_config.get("subscriptions", [])
+            # Add subscriptions. ``email_from_env`` names an environment variable
+            # holding an address; it is skipped when the variable is empty.
+            subscriptions_config = list(topic_config.get("subscriptions", []))
+            email_env = topic_config.get("email_from_env")
+            if email_env and os.getenv(email_env):
+                subscriptions_config.append(
+                    {"protocol": "email", "endpoint": os.getenv(email_env)}
+                )
             for sub_config in subscriptions_config:
                 protocol = sub_config.get("protocol", "email")
                 endpoint = sub_config.get("endpoint")
@@ -182,7 +189,9 @@ class MonitoringStack(IStack):
 
     def _create_alarms(self) -> None:
         """Create CloudWatch alarms"""
-        alarms_config = self.monitoring_config.alarms
+        alarms_config = list(self.monitoring_config.alarms)
+        for preset in self.monitoring_config.alarm_presets:
+            alarms_config.append(self._expand_alarm_preset(preset))
 
         for alarm_config in alarms_config:
             alarm_name = alarm_config.get("name")
@@ -204,6 +213,111 @@ class MonitoringStack(IStack):
             if alarm:
                 self.alarms[alarm_name] = alarm
                 logger.info(f"Created alarm: {alarm_name}")
+
+    def _value(self, config: Dict[str, Any], key: str, required: bool = True):
+        """``key`` as given, or ``key_ssm`` read from SSM at deploy time.
+
+        Uses ``value_for_string_parameter`` (a CloudFormation dynamic reference),
+        so no AWS call is made during synth.
+        """
+        if config.get(key):
+            return config[key]
+        ssm_path = config.get(f"{key}_ssm")
+        if ssm_path:
+            return ssm.StringParameter.value_for_string_parameter(self, ssm_path)
+        if required:
+            raise ValueError(
+                f"Alarm preset '{config.get('name')}' needs '{key}' or '{key}_ssm'"
+            )
+        return None
+
+    def _expand_alarm_preset(self, preset: Dict[str, Any]) -> Dict[str, Any]:
+        """Turn an ``alarm_presets`` entry into a regular metric alarm config.
+
+        Types: ``sqs_dlq`` (queue_name), ``lambda_errors`` (function_name),
+        ``api_5xx`` (api_name, optional stage), ``cloudfront_5xx``
+        (distribution_id). Each ``<key>`` can be given as ``<key>_ssm`` instead.
+        ``actions`` lists topic names created by this stack, or
+        ``{"ssm": "/path"}`` for an existing topic ARN. ``threshold``,
+        ``period``, ``evaluation_periods`` override the defaults.
+        """
+        preset_type = preset.get("type")
+        name = preset.get("name")
+        if not name:
+            raise ValueError("Alarm preset needs a 'name'")
+        if preset_type == "sqs_dlq":
+            metric = {
+                "namespace": "AWS/SQS",
+                "metric_name": "ApproximateNumberOfMessagesVisible",
+                "dimensions": {"QueueName": self._value(preset, "queue_name")},
+                "statistic": "Maximum",
+                "period": 60,
+            }
+            defaults = {"threshold": 0, "description": "Messages are waiting in the dead-letter queue"}
+        elif preset_type == "lambda_errors":
+            metric = {
+                "namespace": "AWS/Lambda",
+                "metric_name": "Errors",
+                "dimensions": {"FunctionName": self._value(preset, "function_name")},
+                "statistic": "Sum",
+                "period": 300,
+            }
+            defaults = {"threshold": 0, "description": "Lambda function reported errors"}
+        elif preset_type == "api_5xx":
+            dims = {"ApiName": self._value(preset, "api_name")}
+            stage = self._value(preset, "stage", required=False)
+            if stage:
+                dims["Stage"] = stage
+            metric = {
+                "namespace": "AWS/ApiGateway",
+                "metric_name": "5XXError",
+                "dimensions": dims,
+                "statistic": "Sum",
+                "period": 300,
+            }
+            defaults = {"threshold": 0, "description": "API Gateway returned 5XX errors"}
+        elif preset_type == "cloudfront_5xx":
+            # CloudFront metrics live in us-east-1: deploy this stack there.
+            metric = {
+                "namespace": "AWS/CloudFront",
+                "metric_name": "5xxErrorRate",
+                "dimensions": {
+                    "DistributionId": self._value(preset, "distribution_id"),
+                    "Region": "Global",
+                },
+                "statistic": "Average",
+                "period": 300,
+            }
+            defaults = {"threshold": 5, "description": "CloudFront 5xx error rate (%) is high"}
+        else:
+            raise ValueError(
+                f"Unsupported alarm preset type '{preset_type}'. Supported: "
+                "sqs_dlq, lambda_errors, api_5xx, cloudfront_5xx"
+            )
+        metric["period"] = preset.get("period", metric["period"])
+        return {
+            "name": name,
+            "type": "metric",
+            "description": preset.get("description", defaults["description"]),
+            "metric": metric,
+            "threshold": preset.get("threshold", defaults["threshold"]),
+            "evaluation_periods": preset.get("evaluation_periods", 1),
+            "comparison_operator": "GreaterThanThreshold",
+            "treat_missing_data": preset.get("treat_missing_data", "notBreaching"),
+            "actions": preset.get("actions", []),
+            "ok_actions": preset.get("ok_actions", []),
+        }
+
+    def _resolve_action_topic(self, action: Any) -> Optional[sns.ITopic]:
+        """A topic created here (by name) or an existing one (``{"ssm": path}``)."""
+        if isinstance(action, dict) and action.get("ssm"):
+            arn = ssm.StringParameter.value_for_string_parameter(self, action["ssm"])
+            return sns.Topic.from_topic_arn(
+                self, f"ActionTopic-{action['ssm'].strip('/').replace('/', '-')}", arn
+            )
+        if isinstance(action, str):
+            return self.sns_topics.get(action)
+        return None
 
     def _create_metric_alarm(
         self, config: Dict[str, Any]
@@ -280,24 +394,20 @@ class MonitoringStack(IStack):
         )
 
         # Add alarm actions (SNS topics)
-        actions = config.get("actions", [])
-        for action in actions:
-            if action in self.sns_topics:
-                alarm.add_alarm_action(cw_actions.SnsAction(self.sns_topics[action]))
+        for action in config.get("actions", []):
+            topic = self._resolve_action_topic(action)
+            if topic:
+                alarm.add_alarm_action(cw_actions.SnsAction(topic))
 
-        # Add OK actions
-        ok_actions = config.get("ok_actions", [])
-        for action in ok_actions:
-            if action in self.sns_topics:
-                alarm.add_ok_action(cw_actions.SnsAction(self.sns_topics[action]))
+        for action in config.get("ok_actions", []):
+            topic = self._resolve_action_topic(action)
+            if topic:
+                alarm.add_ok_action(cw_actions.SnsAction(topic))
 
-        # Add insufficient data actions
-        insufficient_data_actions = config.get("insufficient_data_actions", [])
-        for action in insufficient_data_actions:
-            if action in self.sns_topics:
-                alarm.add_insufficient_data_action(
-                    cw_actions.SnsAction(self.sns_topics[action])
-                )
+        for action in config.get("insufficient_data_actions", []):
+            topic = self._resolve_action_topic(action)
+            if topic:
+                alarm.add_insufficient_data_action(cw_actions.SnsAction(topic))
 
         return alarm
 

@@ -39,6 +39,11 @@ class MonitoringConfig(EnhancedBaseConfig):
         return self._config.get("alarms", [])
 
     @property
+    def alarm_presets(self) -> List[Dict[str, Any]]:
+        """Ready-made alarms: sqs_dlq, lambda_errors, api_5xx, cloudfront_5xx"""
+        return self._config.get("alarm_presets", [])
+
+    @property
     def dashboards(self) -> List[Dict[str, Any]]:
         """CloudWatch dashboards configuration"""
         return self._config.get("dashboards", [])
