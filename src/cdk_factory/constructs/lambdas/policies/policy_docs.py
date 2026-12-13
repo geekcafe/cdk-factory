@@ -6,6 +6,7 @@ MIT License.  See Project Root for the license information.
 
 from typing import Any, Dict, List, Optional
 import hashlib
+import json
 import os
 import re
 
@@ -283,6 +284,7 @@ class PolicyDocuments:
                     resources=permission_details["resources"],
                     # todo: change this to add it dynamically, we may want to deny
                     effect=iam.Effect.ALLOW,
+                    conditions=permission_details.get("conditions"),
                 )
 
                 statements.append(statement)
@@ -496,6 +498,35 @@ class PolicyDocuments:
             return simple_permissions.get(permission, {})
 
         # --- Dict permissions ---
+        if isinstance(permission, dict):
+            details = self._get_dict_permission_details(permission)
+            conditions = permission.get("conditions")
+            if details and conditions:
+                details = {**details, "conditions": self._validate_conditions(conditions)}
+                if details.get("sid"):
+                    # Distinct SID so a conditional grant never collides with an
+                    # unconditional one on the same resource.
+                    details["sid"] = details["sid"] + hashlib.sha1(
+                        json.dumps(conditions, sort_keys=True).encode()
+                    ).hexdigest()[:8]
+            return details
+        return {}
+
+    @staticmethod
+    def _validate_conditions(conditions: Any) -> Dict[str, Dict[str, Any]]:
+        """IAM condition block: ``{"StringLike": {"s3:prefix": ["a/*", "b/*"]}}``."""
+        if not isinstance(conditions, dict) or not conditions:
+            raise ValueError(f"Permission 'conditions' must be a non-empty object: {conditions}")
+        for operator, keys in conditions.items():
+            if not isinstance(keys, dict) or not keys:
+                raise ValueError(
+                    f"Condition operator '{operator}' needs an object of "
+                    f"condition keys to values: {conditions}"
+                )
+        return conditions
+
+    def _get_dict_permission_details(self, permission: dict) -> dict:
+        """Details for a dict permission (structured or legacy)."""
         if isinstance(permission, dict):
             # Structured format: {"dynamodb": "read", "table": "..."}
             structured = self._get_structured_permission(permission)
@@ -818,9 +849,11 @@ class PolicyDocuments:
                 return self.__s3_delete_permissions(
                     bucket, sid=f"S3Delete{slug}", prefixes=prefixes
                 )
+            elif action == "list":
+                return self.__s3_list_permissions(bucket, sid=f"S3List{slug}")
             else:
                 raise ValueError(
-                    f"Unknown S3 action '{action}'. Valid: read, write, delete"
+                    f"Unknown S3 action '{action}'. Valid: read, write, delete, list"
                 )
 
         # CloudFront structured permissions
@@ -1169,6 +1202,21 @@ class PolicyDocuments:
         if not prefixes:
             return [f"arn:aws:s3:::{bucket_name}/{default}"]
         return [f"arn:aws:s3:::{bucket_name}/{prefix}*" for prefix in prefixes]
+
+    def __s3_list_permissions(
+        self, bucket_name: str, sid: str | None = None
+    ) -> Dict[str, Any]:
+        """``s3:ListBucket`` on the bucket only. Add a ``conditions`` entry
+        (``s3:prefix`` StringLike) on the permission to limit what can be listed."""
+        policy: Dict[str, Any] = {
+            "name": "S3",
+            "description": "S3 List",
+            "actions": ["s3:ListBucket"],
+            "resources": [f"arn:aws:s3:::{bucket_name}"],
+        }
+        if sid:
+            policy["sid"] = sid
+        return policy
 
     def __s3_read_permissions(
         self,
