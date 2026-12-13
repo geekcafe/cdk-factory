@@ -46,23 +46,29 @@ class MonitoringStack(IStack):
         self,
         scope: Construct,
         id: str,
-        stack_config: StackConfig,
-        deployment,
+        stack_config: Optional[StackConfig] = None,
+        deployment=None,
         **kwargs,
     ) -> None:
         super().__init__(scope, id, **kwargs)
-
-        self.stack_config = stack_config
-        self.deployment = deployment
-
-        # Monitoring config
-        monitoring_dict = stack_config.dictionary.get("monitoring", {})
-        self.monitoring_config = MonitoringConfig(monitoring_dict, deployment)
 
         # Resources
         self.sns_topics: Dict[str, sns.Topic] = {}
         self.alarms: Dict[str, cloudwatch.Alarm] = {}
         self.dashboards: Dict[str, cloudwatch.Dashboard] = {}
+
+        self.stack_config = None
+        self.deployment = None
+        self.monitoring_config = None
+        if stack_config is not None:
+            self._configure(stack_config, deployment)
+
+    def _configure(self, stack_config: StackConfig, deployment) -> None:
+        """Read the ``monitoring`` block of the stack config."""
+        self.stack_config = stack_config
+        self.deployment = deployment
+        monitoring_dict = stack_config.dictionary.get("monitoring", {})
+        self.monitoring_config = MonitoringConfig(monitoring_dict, deployment)
 
     def build(
         self,
@@ -70,8 +76,22 @@ class MonitoringStack(IStack):
         target_groups=None,
         security_groups=None,
         shared=None,
+        *,
+        stack_config: Optional[StackConfig] = None,
+        deployment=None,
+        workload=None,
     ):
-        """Build monitoring resources"""
+        """Build monitoring resources.
+
+        The stack factory creates the stack with only ``scope`` and ``id`` and
+        passes ``stack_config``, ``deployment`` and ``workload`` here, like every
+        other module. Direct use (config given to the constructor, then
+        ``build()``) still works.
+        """
+        if stack_config is not None:
+            self._configure(stack_config, deployment or self.deployment)
+        if self.monitoring_config is None:
+            raise ValueError("MonitoringStack needs a stack_config (constructor or build)")
 
         logger.info(f"Building monitoring stack: {self.monitoring_config.name}")
 

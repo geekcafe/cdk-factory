@@ -94,3 +94,34 @@ def test_unknown_preset_type_and_missing_target_raise():
         build({"name": "m", "alarm_presets": [{"type": "nope", "name": "x"}]})
     with pytest.raises(ValueError, match="queue_name"):
         build({"name": "m", "alarm_presets": [{"type": "sqs_dlq", "name": "x"}]})
+
+
+def test_the_stack_factory_can_load_and_build_it():
+    """The factory creates a module with scope and id only, then calls build(stack_config=...)."""
+    from cdk_factory.stack.stack_factory import StackFactory
+
+    workload = WorkloadConfig({"workload": {"name": "w", "devops": {"name": "d"}}})
+    deployment = DeploymentConfig(
+        workload=workload.dictionary,
+        deployment={"name": "d", "environment": "dev", "account": "123456789012", "region": "us-east-1"},
+    )
+    stack_config = StackConfig(
+        {
+            "name": "m",
+            "module": "monitoring_library_module",
+            "monitoring": {
+                "name": "m",
+                "alarm_presets": [{"type": "sqs_dlq", "name": "dlq", "queue_name": "q-dlq"}],
+            },
+        },
+        workload=workload.dictionary,
+    )
+    module = StackFactory().load_module(
+        module_name="monitoring_library_module",
+        scope=App(),
+        id="m",
+        deployment=deployment,
+        stack_config=stack_config,
+    )
+    module.build(stack_config=stack_config, deployment=deployment, workload=workload)
+    Template.from_stack(module).resource_count_is("AWS::CloudWatch::Alarm", 1)
