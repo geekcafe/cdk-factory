@@ -6,6 +6,14 @@ All notable changes to cdk-factory are documented here.
 
 ### Added
 All of these are opt-in; existing configs synthesize the same templates.
+- **CloudFront custom security headers** (`CloudFrontDistributionConstruct`):
+  `cloudfront.response_headers_policy` objects accept a `security_headers` block
+  (`strict_transport_security`, `frame_options`, `content_type_options`, `referrer_policy`,
+  `content_security_policy`) and a `custom_headers` array (`header`, `value`, `override`).
+  Each entry has an `enabled` flag (default true) so a header can be switched off without
+  deleting its settings. A CSP with `report_only: true` is emitted as
+  `Content-Security-Policy-Report-Only`. Can be combined with `cors`. Invalid values raise
+  a `ValueError` at synth.
 - **`multi_tenant_site_hosting` custom error pages**: `distribution.custom_error_responses`
   maps origin 403/404 to a page in the tenant's origin path (default `/404.html`, status
   404) with `error_caching_min_ttl`.
