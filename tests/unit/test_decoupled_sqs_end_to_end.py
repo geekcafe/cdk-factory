@@ -6,6 +6,7 @@ consumes it through a ``triggers`` entry and a producer Lambda sends to it throu
 ``permissions`` entry. Both Lambdas resolve the queue through ``queue_ssm_path``, so
 the template holds CloudFormation SSM references and no live AWS calls are made.
 """
+
 import json
 
 import pytest
@@ -138,9 +139,7 @@ class TestDecoupledSqsEndToEnd:
         assert f"/{SSM_NAMESPACE}/{QUEUE_NAME}/url" in names
         assert f"/{SSM_NAMESPACE}/{QUEUE_NAME}-dlq/arn" in names
 
-    def test_consumer_trigger_by_ssm_path(
-        self, deployment_config, workload_config
-    ):
+    def test_consumer_trigger_by_ssm_path(self, deployment_config, workload_config):
         template = _lambda_template(
             App(),
             deployment_config,
@@ -191,3 +190,62 @@ class TestDecoupledSqsEndToEnd:
             assert QUEUE_ARN_SSM in json.dumps(resource) or "Ref" in json.dumps(
                 resource
             )
+
+
+def _standalone_sqs_template(
+    tmp_path, deployment_config, workload_config, dlq: dict
+) -> Template:
+    (tmp_path / "jobs.json").write_text(
+        json.dumps(
+            {
+                "name": "{{WORKLOAD_NAME}}-{{DEPLOYMENT_NAMESPACE}}-jobs",
+                "type": "standard",
+                "dead_letter_queue": {
+                    "name": "{{WORKLOAD_NAME}}-{{DEPLOYMENT_NAMESPACE}}-jobs-dlq",
+                    "max_receive_count": 3,
+                    **dlq,
+                },
+            }
+        )
+    )
+    stack_config = StackConfig(
+        stack={"name": "sqs", "module": "sqs_stack", "queue_config_dir": str(tmp_path)},
+        workload={"name": "test-workload"},
+    )
+    stack = SQSStack(App(), "sqs-stack", env=_env())
+    stack.build(
+        stack_config=stack_config,
+        deployment=deployment_config,
+        workload=workload_config,
+    )
+    return Template.from_stack(stack)
+
+
+class TestDlqAlarmSwitch:
+    """The built-in DLQ alarm stays on by default and can be turned off per queue."""
+
+    def test_default_keeps_the_built_in_alarm(
+        self, tmp_path, deployment_config, workload_config
+    ):
+        template = _standalone_sqs_template(
+            tmp_path, deployment_config, workload_config, {}
+        )
+        template.resource_count_is("AWS::CloudWatch::Alarm", 1)
+        template.has_resource_properties(
+            "AWS::CloudWatch::Alarm",
+            {"AlarmName": "test-workload-test-jobs-dlq-messages"},
+        )
+
+    @pytest.mark.parametrize("value", [False, "false", "False"])
+    def test_alarm_false_skips_it_but_keeps_the_dlq(
+        self, tmp_path, deployment_config, workload_config, value
+    ):
+        template = _standalone_sqs_template(
+            tmp_path, deployment_config, workload_config, {"alarm": value}
+        )
+        template.resource_count_is("AWS::CloudWatch::Alarm", 0)
+        template.resource_count_is("AWS::SQS::Queue", 2)
+        template.has_resource_properties(
+            "AWS::SQS::Queue",
+            {"RedrivePolicy": Match.object_like({"maxReceiveCount": 3})},
+        )

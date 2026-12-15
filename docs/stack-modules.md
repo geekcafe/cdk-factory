@@ -583,6 +583,11 @@ Auto-exports (when `auto_export: true`): `arn`, `url`
 | `lambda_config_paths` | array | Paths to Lambda stack configs — SQS auto-discovers consumer queues from these |
 | `sqs.queues` | array | Explicit queue definitions (can be empty if using auto-discovery) |
 
+Each DLQ gets a CloudWatch alarm named `<dlq-name>-messages` (one or more visible messages, no actions). Turn it
+off when another stack owns the DLQ alarm, for example a `monitoring_stack` `sqs_dlq` preset that notifies a topic:
+`"dead_letter_queue": {"alarm": false}` in a standalone queue config, or `"dlq_alarm": false` on an inline queue.
+The default is on.
+
 ### `lambda_config_paths` — Auto-Discovery
 
 When `lambda_config_paths` is set, consumer queues are resolved at config load time (during `CdkConfig` resolution), not at CDK runtime. The resolver:
@@ -786,6 +791,10 @@ Any preset also accepts `description`, `threshold`, `period`, `evaluation_period
 `ok_actions`. `actions` entries are topic names created by this stack, or `{"ssm": "<parameter>"}` for an existing
 topic ARN. CloudFront metrics exist only in `us-east-1`, so deploy a stack that uses `cloudfront_5xx` there.
 Alarms created this way are named by `name`; the plain `monitoring.alarms` list is unchanged.
+
+`sqs_stack` already gives every DLQ an alarm named `<dlq-name>-messages`, with no actions. If an `sqs_dlq` preset
+uses that same name, CloudFormation fails with "already exists in stack". Either pick another preset `name`, or
+(better, so there is one alarm per DLQ) turn the built-in one off on the queue: `"dead_letter_queue": {"alarm": false}`.
 
 The monitoring stack reads Lambda ARNs from SSM (via namespace imports) to build dashboard widgets automatically.
 

@@ -27,6 +27,10 @@ All of these are opt-in; existing configs synthesize the same templates.
   `cloudfront_5xx`) with targets from config or SSM (`<key>_ssm`, deploy-time
   reference), `email_from_env` on SNS topics, and `{"ssm": path}` alarm actions for
   existing topics. Alarm actions on regular alarms accept the same `{"ssm": path}`.
+- **`sqs_stack` DLQ alarm switch**: `"dead_letter_queue": {"alarm": false}` (standalone) or
+  `"dlq_alarm": false` (inline) skips the built-in `<dlq-name>-messages` alarm, so a
+  `monitoring_stack` `sqs_dlq` preset can own it without an "already exists" name clash.
+  Default on.
 
 ### Fixed
 - **`monitoring_stack`**: an alarm on `AWS/CloudFront` metrics (such as the

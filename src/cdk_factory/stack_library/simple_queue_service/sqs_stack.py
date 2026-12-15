@@ -236,25 +236,27 @@ class SQSStack(IStack):
         result = dlq.add_to_resource_policy(SqsPolicies.get_tls_policy(dlq))
         assert result.statement_added, f"Failed to add TLS policy to DLQ {dlq_name}"
 
-        # CloudWatch alarm: fires when any message lands in the DLQ
-        cloudwatch.Alarm(
-            self,
-            id=f"{dlq_name}-alarm",
-            alarm_name=f"{dlq_name}-messages",
-            alarm_description=(
-                f"DLQ alarm for {dlq_name}. "
-                f"Messages in this queue indicate Lambda failures "
-                f"that exhausted SQS retries."
-            ),
-            metric=dlq.metric_approximate_number_of_messages_visible(
-                period=cdk.Duration.minutes(1),
-                statistic="Sum",
-            ),
-            threshold=1,
-            evaluation_periods=1,
-            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
-        )
+        # CloudWatch alarm: fires when any message lands in the DLQ. Off when
+        # another stack owns the DLQ alarm (alarm names are account-unique).
+        if queue_config.dlq_alarm:
+            cloudwatch.Alarm(
+                self,
+                id=f"{dlq_name}-alarm",
+                alarm_name=f"{dlq_name}-messages",
+                alarm_description=(
+                    f"DLQ alarm for {dlq_name}. "
+                    f"Messages in this queue indicate Lambda failures "
+                    f"that exhausted SQS retries."
+                ),
+                metric=dlq.metric_approximate_number_of_messages_visible(
+                    period=cdk.Duration.minutes(1),
+                    statistic="Sum",
+                ),
+                threshold=1,
+                evaluation_periods=1,
+                comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+            )
 
         # Store the DLQ for later reference
         self.dead_letter_queues[dlq_name] = dlq
@@ -337,6 +339,9 @@ class SQSStack(IStack):
                 normalized["dlq_message_retention_period_days"] = dlq_config[
                     "message_retention_period_days"
                 ]
+            # "alarm": false skips the built-in DLQ alarm (see SQSConfig.dlq_alarm)
+            if "alarm" in dlq_config:
+                normalized["dlq_alarm"] = dlq_config["alarm"]
 
         return normalized
 

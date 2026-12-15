@@ -35,6 +35,7 @@ COVERED_PROPERTIES = {
     "message_retention_period_days",
     "delay_seconds",
     "add_dead_letter_queue",
+    "dlq_alarm",
     "batch_size",
     "max_batching_window_seconds",
 }
@@ -192,3 +193,22 @@ class TestAddDeadLetterQueue:
     def test_default(self):
         assert _queue().add_dead_letter_queue is False
         assert SQS({}).add_dead_letter_queue is False
+
+
+class TestDlqAlarm:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (False, False),
+            ("false", False),
+            ("FALSE", False),
+            (True, True),
+            ("true", True),
+        ],
+    )
+    def test_configured(self, value, expected):
+        assert _queue(dlq_alarm=value).dlq_alarm is expected
+
+    def test_default_is_on(self):
+        assert _queue().dlq_alarm is True
+        assert SQS({}).dlq_alarm is True

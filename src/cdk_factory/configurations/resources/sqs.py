@@ -159,6 +159,23 @@ class SQS:
         return False
 
     @property
+    def dlq_alarm(self) -> bool:
+        """
+        Whether the SQS stack adds its built-in CloudWatch alarm (named
+        ``<dlq-name>-messages``) to the dead letter queue. Default True.
+
+        Turn it off when another stack (for example the monitoring stack's
+        ``sqs_dlq`` preset) owns the DLQ alarm, so the two don't collide on the
+        alarm name. Standalone queue configs set it as
+        ``"dead_letter_queue": {"alarm": false}``; inline configs as
+        ``"dlq_alarm": false``.
+        """
+        if self.__config and isinstance(self.__config, dict):
+            return str(self.__config.get("dlq_alarm", "true")).lower() != "false"
+
+        return True
+
+    @property
     def batch_size(self) -> int:
         """Batch Size"""
         if self.__config and isinstance(self.__config, dict):
