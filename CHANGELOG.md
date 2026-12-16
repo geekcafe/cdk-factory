@@ -33,6 +33,12 @@ All of these are opt-in; existing configs synthesize the same templates.
   Default on.
 
 ### Fixed
+- **`sqs_stack` DLQ retention**: the dead letter queue's `message_retention_period_days`
+  (standalone `dead_letter_queue` object, or inline `dlq_message_retention_period_days`) was
+  read but ignored; every DLQ kept messages 14 days. It is now used. Unset still means 14
+  days; a value outside 1 to 14 raises a `ValueError` at synth.
+
+### Fixed
 - **`monitoring_stack`**: an alarm on `AWS/CloudFront` metrics (such as the
   `cloudfront_5xx` preset) now raises a `ValueError` at synth when the stack region is
   not us-east-1, because those metrics exist only there and the alarm would never fire.

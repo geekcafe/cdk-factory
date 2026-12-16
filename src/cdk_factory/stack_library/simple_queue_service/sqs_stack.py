@@ -225,7 +225,9 @@ class SQSStack(IStack):
         # Configure DLQ properties
         dlq_props = {
             "queue_name": dlq_name,
-            "retention_period": cdk.Duration.days(14),  # Default 14 days for DLQ
+            "retention_period": cdk.Duration.days(
+                queue_config.dlq_message_retention_period_days  # default 14
+            ),
             "fifo": is_fifo,
         }
 
@@ -334,7 +336,7 @@ class SQSStack(IStack):
             # Use DLQ's max_receive_count if provided, otherwise keep default
             if "max_receive_count" in dlq_config:
                 normalized["max_receive_count"] = dlq_config["max_receive_count"]
-            # Store DLQ retention for the _create_dead_letter_queue method
+            # DLQ retention (SQSConfig.dlq_message_retention_period_days, default 14)
             if "message_retention_period_days" in dlq_config:
                 normalized["dlq_message_retention_period_days"] = dlq_config[
                     "message_retention_period_days"

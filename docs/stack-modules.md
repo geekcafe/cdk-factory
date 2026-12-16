@@ -588,6 +588,9 @@ off when another stack owns the DLQ alarm, for example a `monitoring_stack` `sqs
 `"dead_letter_queue": {"alarm": false}` in a standalone queue config, or `"dlq_alarm": false` on an inline queue.
 The default is on.
 
+A DLQ keeps messages for `message_retention_period_days` from its `dead_letter_queue` object (inline:
+`dlq_message_retention_period_days`), 1 to 14 days. Unset means 14 days, the SQS maximum.
+
 ### `lambda_config_paths` — Auto-Discovery
 
 When `lambda_config_paths` is set, consumer queues are resolved at config load time (during `CdkConfig` resolution), not at CDK runtime. The resolver:

@@ -159,6 +159,28 @@ class SQS:
         return False
 
     @property
+    def dlq_message_retention_period_days(self) -> int:
+        """
+        How long the dead letter queue keeps a message, in days. Default 14
+        (the SQS maximum). Standalone queue configs set it as
+        ``"dead_letter_queue": {"message_retention_period_days": 7}``; inline
+        configs as ``"dlq_message_retention_period_days": 7``.
+
+        Raises:
+            ValueError: when the value is not a whole number from 1 to 14.
+        """
+        value = 14
+        if self.__config and isinstance(self.__config, dict):
+            configured = self.__config.get("dlq_message_retention_period_days")
+            if configured is not None and str(configured).strip() != "":
+                value = int(str(configured))
+        if not 1 <= value <= 14:
+            raise ValueError(
+                f"dlq_message_retention_period_days must be 1 to 14 (SQS limits), got {value}"
+            )
+        return value
+
+    @property
     def dlq_alarm(self) -> bool:
         """
         Whether the SQS stack adds its built-in CloudWatch alarm (named

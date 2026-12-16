@@ -249,3 +249,33 @@ class TestDlqAlarmSwitch:
             "AWS::SQS::Queue",
             {"RedrivePolicy": Match.object_like({"maxReceiveCount": 3})},
         )
+
+
+def _dlq_retention_seconds(template: Template) -> int:
+    (dlq,) = [
+        q["Properties"]
+        for q in template.find_resources("AWS::SQS::Queue").values()
+        if q["Properties"]["QueueName"].endswith("-dlq")
+    ]
+    return dlq["MessageRetentionPeriod"]
+
+
+class TestDlqRetention:
+    """The DLQ's message_retention_period_days is honored; 14 days when not set."""
+
+    def test_configured_value_is_used(
+        self, tmp_path, deployment_config, workload_config
+    ):
+        template = _standalone_sqs_template(
+            tmp_path,
+            deployment_config,
+            workload_config,
+            {"message_retention_period_days": 7},
+        )
+        assert _dlq_retention_seconds(template) == 7 * 86400
+
+    def test_default_is_14_days(self, tmp_path, deployment_config, workload_config):
+        template = _standalone_sqs_template(
+            tmp_path, deployment_config, workload_config, {}
+        )
+        assert _dlq_retention_seconds(template) == 14 * 86400

@@ -36,6 +36,7 @@ COVERED_PROPERTIES = {
     "delay_seconds",
     "add_dead_letter_queue",
     "dlq_alarm",
+    "dlq_message_retention_period_days",
     "batch_size",
     "max_batching_window_seconds",
 }
@@ -212,3 +213,31 @@ class TestDlqAlarm:
     def test_default_is_on(self):
         assert _queue().dlq_alarm is True
         assert SQS({}).dlq_alarm is True
+
+
+class TestDlqMessageRetention:
+    @pytest.mark.parametrize("value, expected", [(7, 7), ("1", 1), (14, 14)])
+    def test_configured(self, value, expected):
+        assert (
+            _queue(
+                dlq_message_retention_period_days=value
+            ).dlq_message_retention_period_days
+            == expected
+        )
+
+    def test_default_is_14_days(self):
+        assert _queue().dlq_message_retention_period_days == 14
+        assert (
+            _queue(
+                dlq_message_retention_period_days=""
+            ).dlq_message_retention_period_days
+            == 14
+        )
+        assert SQS({}).dlq_message_retention_period_days == 14
+
+    @pytest.mark.parametrize("value", [0, 15, "-1"])
+    def test_outside_the_sqs_limits_fails(self, value):
+        with pytest.raises(ValueError, match="1 to 14"):
+            _ = _queue(
+                dlq_message_retention_period_days=value
+            ).dlq_message_retention_period_days

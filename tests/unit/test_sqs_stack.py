@@ -217,6 +217,7 @@ def test_create_dead_letter_queue():
     queue_config.resource_id = "test-queue-id"
     queue_config.add_dead_letter_queue = True
     queue_config.max_receive_count = 3
+    queue_config.dlq_message_retention_period_days = 7
 
     # Set the deployment on the stack
     stack.deployment = deployment
@@ -250,7 +251,7 @@ def test_create_dead_letter_queue():
 
                     # Check that the DLQ was created with the correct properties
                     assert kwargs["queue_name"] == f"{queue_name}-dlq"
-                    assert "retention_period" in kwargs
+                    assert kwargs["retention_period"].to_days() == 7
                     assert kwargs["fifo"] is False
 
                     # Verify TLS policy was enforced
@@ -296,6 +297,7 @@ def test_dlq_cloudwatch_alarm_configuration():
     queue_config.resource_id = "analysis-packaging-id"
     queue_config.add_dead_letter_queue = True
     queue_config.max_receive_count = 5
+    queue_config.dlq_message_retention_period_days = 14
 
     # Set the deployment on the stack
     stack.deployment = deployment
