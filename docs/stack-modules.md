@@ -970,6 +970,7 @@ raises a `ValueError`.
 | `distribution.enable_url_rewrite` | no | Default `true`. Maps `/about` and `/about/` to `/about/index.html`. |
 | `distribution.response_headers_policy` | no | `SecurityHeaders` (default) or empty for none. Other names raise a `ValueError`. |
 | `distribution.redirect_store` | no | Default `false`. Creates a CloudFront KeyValueStore. The viewer-request function looks up the request host there and, if there is an entry, answers with a 301 redirect to the stored host. |
+| `distribution.path_redirects` | no | Default `false`; needs `redirect_store: true` (a `ValueError` otherwise). The viewer-request function also looks up `p\|<host><path>` in the KeyValueStore. The value is `<status>\|<target>`: status 301, 302, 307 or 308, target a path starting with `/` (not `//`, no backslash) or an `https://` URL. A hit answers with that status and a `Location` header (the request query string is added when the target has none). Host entries win over path entries. A bad or missing value serves the request normally. Paths over 200 characters and `/media/` paths are never looked up. Off leaves the function code unchanged. |
 | `distribution.custom_error_responses` | no | Off unless set. Maps origin errors to an error page read from the tenant's origin path (`/sites/<id>/public/404.html`). Keys: `page_path` (default `/404.html`, must start with `/`), `response_code` (default `404`), `error_codes` (default `[403, 404]`), `error_caching_min_ttl` (seconds, default `60`). S3 answers 403 for a missing key when the origin access control cannot list the bucket, so both codes are mapped. |
 | `ssm.exports` | no | `key: SSM parameter name`. Keys: `distribution_id`, `connection_group_id`, `routing_endpoint`, `sites_domain`, `bucket_name`, `redirect_store_arn`. An unknown key raises a `ValueError`. `redirect_store_arn` needs `redirect_store` to be `true`. |
 
@@ -1017,6 +1018,10 @@ The application reads the exported distribution id and connection group id from 
 2. Writes custom domains and their DNS records as the user adds them.
 3. When `redirect_store` is on, writes one entry per non-primary host name (`host` to `primary host`) in the
    KeyValueStore. The `cloudfront-keyvaluestore` client signs with SigV4A, which needs `awscrt`.
+   When `path_redirects` is on, also writes path entries: key `p|<host><path>` (host in lower case, path
+   starting with `/`, no query string), value `<status>|<target>`. The function does one exact lookup, so write
+   both the path with and without a trailing slash. Quotas to plan for: key 512 bytes, value 1 KB, 5 MB per
+   store, 50 keys per update call, function code 10 KB.
 4. Invalidates one tenant after a publish.
 
 ### IAM actions an application needs

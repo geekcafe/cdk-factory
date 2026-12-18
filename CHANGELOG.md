@@ -6,6 +6,10 @@ All notable changes to cdk-factory are documented here.
 
 ### Added
 All of these are opt-in; existing configs synthesize the same templates.
+- **`multi_tenant_site_hosting` path redirects**: `distribution.path_redirects: true` (needs
+  `redirect_store: true`) adds a per-path lookup to the viewer-request function. Entries are
+  `p|<host><path>` to `<status>|<target>` in the KeyValueStore; a hit answers with a real
+  301, 302, 307 or 308 and a `Location` header. Off by default; the function code is unchanged when off.
 - **CloudFront custom security headers** (`CloudFrontDistributionConstruct`):
   `cloudfront.response_headers_policy` objects accept a `security_headers` block
   (`strict_transport_security`, `frame_options`, `content_type_options`, `referrer_policy`,
