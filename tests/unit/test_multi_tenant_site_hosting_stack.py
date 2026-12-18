@@ -347,3 +347,140 @@ def test_custom_error_page_path_must_be_absolute(tmp_path):
     config["distribution"]["custom_error_responses"] = {"page_path": "404.html"}
     with pytest.raises(ValueError, match="page_path"):
         build(tmp_path, config)
+
+
+# --- path redirects (opt-in) -------------------------------------------------
+
+import pathlib
+import shutil
+import subprocess
+
+PATH_CONFIG = copy.deepcopy(CONFIG)
+PATH_CONFIG["distribution"]["path_redirects"] = True
+
+
+def _function_code(template) -> str:
+    (resource,) = template.find_resources("AWS::CloudFront::Function").values()
+    return resource["Properties"]["FunctionCode"]
+
+
+def test_function_code_is_unchanged_when_path_redirects_is_off(template):
+    golden = (
+        pathlib.Path(__file__).parent / "data" / "multi_tenant_viewer_request_1_23_0.js"
+    ).read_text()
+    assert _function_code(template) == golden
+    assert "p|" not in _function_code(template)
+
+
+def test_path_redirects_adds_the_path_lookup(tmp_path):
+    code = _function_code(build(tmp_path, PATH_CONFIG))
+    assert "'p|' + host + reqPath" in code
+    assert len(code.encode()) < 10_000
+
+
+def test_path_redirects_without_the_store_is_rejected(tmp_path):
+    config = copy.deepcopy(PATH_CONFIG)
+    config["distribution"]["redirect_store"] = False
+    del config["ssm"]["exports"]["redirect_store_arn"]
+    with pytest.raises(ValueError, match="path_redirects.*redirect_store"):
+        build(tmp_path, config)
+
+
+HARNESS = """
+const cf = {{ kvs: () => ({{ get: async (k) => {{
+  const d = {store};
+  if (!(k in d)) throw new Error('KeyNotFound');
+  if (d[k] === '__throw__') throw new Error('boom');
+  return d[k];
+}} }}) }};
+{code}
+const event = {event};
+const out = await handler(event);
+console.log(JSON.stringify(out));
+"""
+
+
+def _run(code: str, store: dict, host: str, uri: str, qs=None):
+    body = code.replace("import cf from 'cloudfront';\n", "")
+    script = HARNESS.format(
+        store=json.dumps(store),
+        code=body,
+        event=json.dumps(
+            {
+                "request": {
+                    "uri": uri,
+                    "headers": {"host": {"value": host}},
+                    "querystring": qs or {},
+                }
+            }
+        ),
+    )
+    path = pathlib.Path(__import__("tempfile").mkdtemp()) / "run.mjs"
+    path.write_text(script)
+    result = subprocess.run(
+        ["node", str(path)], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+
+
+@pytest.fixture
+def path_code(tmp_path):
+    return _function_code(build(tmp_path, PATH_CONFIG))
+
+
+@needs_node
+def test_hit_301_relative_keeps_query(path_code):
+    out = _run(path_code, {"p|a.com/old": "301|/new"}, "a.com", "/old", {"x": {"value": "1"}})
+    assert out["statusCode"] == 301
+    assert out["headers"]["location"]["value"] == "/new?x=1"
+
+
+@needs_node
+def test_hit_302_absolute(path_code):
+    out = _run(path_code, {"p|a.com/old": "302|https://other.example/x"}, "a.com", "/old")
+    assert out["statusCode"] == 302
+    assert out["headers"]["location"]["value"] == "https://other.example/x"
+
+
+@needs_node
+def test_target_with_own_query_does_not_get_another(path_code):
+    out = _run(path_code, {"p|a.com/old": "308|/new?a=b"}, "a.com", "/old", {"x": {"value": "1"}})
+    assert out["statusCode"] == 308
+    assert out["headers"]["location"]["value"] == "/new?a=b"
+
+
+@needs_node
+def test_host_redirect_wins(path_code):
+    store = {"b.com": "a.com", "p|b.com/old": "301|/new"}
+    out = _run(path_code, store, "b.com", "/old")
+    assert out["headers"]["location"]["value"] == "https://a.com/old"
+
+
+@needs_node
+def test_miss_serves_the_request_with_clean_url_rewrite(path_code):
+    out = _run(path_code, {}, "a.com", "/about")
+    assert out["uri"] == "/about/index.html"
+
+
+@needs_node
+def test_media_and_long_paths_never_look_up(path_code):
+    store = {"p|a.com/media/x.png": "301|/n", "p|a.com/" + "a" * 299: "301|/n"}
+    assert _run(path_code, store, "a.com", "/media/x.png")["uri"] == "/media/x.png"
+    long_uri = "/" + "a" * 299
+    assert "statusCode" not in _run(path_code, store, "a.com", long_uri)
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "value",
+    ["abc", "301|javascript:alert(1)", "301|//evil.com", "301|", "301|/\\evil.com",
+     "200|/x", "|/x", "301|http://insecure.example", "__throw__"],
+)
+def test_bad_values_are_served_normally(path_code, value):
+    out = _run(path_code, {"p|a.com/old": value}, "a.com", "/old")
+    assert "statusCode" not in out
+    assert out["uri"] == "/old/index.html"

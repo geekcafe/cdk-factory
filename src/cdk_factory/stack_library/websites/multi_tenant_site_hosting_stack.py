@@ -110,6 +110,13 @@ class MultiTenantSiteHostingStack(IStack):
             ipv6_enabled=True,
         )
 
+        if distribution_config.get("path_redirects", False) and not distribution_config.get(
+            "redirect_store", False
+        ):
+            raise ValueError(
+                "multi_tenant_site_hosting: 'distribution.path_redirects' needs "
+                "'distribution.redirect_store' to be true"
+            )
         redirect_store: Optional[cloudfront.KeyValueStore] = None
         if distribution_config.get("redirect_store", False):
             redirect_store = cloudfront.KeyValueStore(
@@ -198,13 +205,7 @@ class MultiTenantSiteHostingStack(IStack):
         if not rewrite and redirect_store is None:
             return None
 
-        redirect_code = ""
-        if redirect_store is not None:
-            redirect_code = """
-    var host = request.headers.host ? request.headers.host.value : '';
-    try {
-        var primary = await kvs.get(host);
-        if (primary) {
+        query_code = """
             var query = '';
             var names = Object.keys(request.querystring || {});
             if (names.length > 0) {
@@ -212,7 +213,17 @@ class MultiTenantSiteHostingStack(IStack):
                     return n + '=' + request.querystring[n].value;
                 }).join('&');
             }
-            return {
+"""
+        redirect_code = ""
+        if redirect_store is not None:
+            redirect_code = (
+                """
+    var host = request.headers.host ? request.headers.host.value : '';
+    try {
+        var primary = await kvs.get(host);
+        if (primary) {"""
+                + query_code
+                + """            return {
                 statusCode: 301,
                 statusDescription: 'Moved Permanently',
                 headers: { location: { value: 'https://' + primary + request.uri + query } }
@@ -222,6 +233,33 @@ class MultiTenantSiteHostingStack(IStack):
         // No entry for this host: serve the request.
     }
 """
+            )
+            if distribution_config.get("path_redirects", False):
+                # Key 'p|<host><path>', value '<status>|<target>'. See docs/stack-modules.md.
+                redirect_code += (
+                    """    var reqPath = request.uri;
+    if (reqPath.length > 0 && reqPath.length <= 200 && reqPath.charAt(0) === '/' && reqPath.indexOf('/media/') !== 0) {
+        try {
+            var hit = await kvs.get('p|' + host + reqPath);
+            var bar = hit ? hit.indexOf('|') : -1;
+            var code = bar > 0 ? parseInt(hit.substring(0, bar), 10) : 0;
+            var target = bar > 0 ? hit.substring(bar + 1) : '';
+            var statusNames = {301: 'Moved Permanently', 302: 'Found', 307: 'Temporary Redirect', 308: 'Permanent Redirect'};
+            if (statusNames[code] && (target.charAt(0) === '/' || target.indexOf('https://') === 0) && target.indexOf('//') !== 0 && target.indexOf('\\\\') === -1) {"""
+                    + query_code
+                    + """                if (target.indexOf('?') !== -1) { query = ''; }
+                return {
+                    statusCode: code,
+                    statusDescription: statusNames[code],
+                    headers: { location: { value: target + query } }
+                };
+            }
+        } catch (err) {
+            // No entry for this path: serve the request.
+        }
+    }
+"""
+                )
         rewrite_code = ""
         if rewrite:
             rewrite_code = """
@@ -248,7 +286,11 @@ class MultiTenantSiteHostingStack(IStack):
         return cloudfront.Function(
             self,
             "SitesViewerRequestFunction",
-            comment="Clean URLs and host redirects for shared site hosting",
+            comment=(
+                "Clean URLs, host redirects and path redirects for shared site hosting"
+                if distribution_config.get("path_redirects", False)
+                else "Clean URLs and host redirects for shared site hosting"
+            ),
             code=cloudfront.FunctionCode.from_inline(code),
             runtime=cloudfront.FunctionRuntime.JS_2_0,
             key_value_store=redirect_store,
