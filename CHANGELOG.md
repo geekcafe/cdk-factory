@@ -37,6 +37,13 @@ All of these are opt-in; existing configs synthesize the same templates.
   Default on.
 
 ### Fixed
+- **`api_gateway_stack` nested stacks keep the stage settings**: with `nested_stacks.enabled`
+  the Stage was created without the settings the non-nested path builds from
+  `deploy_options` (access log, logging level ERROR, data trace, metrics, tracing,
+  throttling rate and burst). It now gets the same ones. A nested config that sets no
+  `deploy_options` keeps the bare stage it had. A nested config that sets them gets them on
+  its next deploy, including the access log group and the throttling defaults (1000/2000)
+  when no throttling is given.
 - **`sqs_stack` DLQ retention**: the dead letter queue's `message_retention_period_days`
   (standalone `dead_letter_queue` object, or inline `dlq_message_retention_period_days`) was
   read but ignored; every DLQ kept messages 14 days. It is now used. Unset still means 14

@@ -124,7 +124,7 @@ When nested stacks are enabled:
 3. **Path ownership analysis** — The `PathOwnershipBuilder` builds a trie of all routes, identifies which path segments are shared across groups
 4. **Parent stack creates shared resources** — Path segments like `/v3`, `/tenants`, `/{tenant-id}` that multiple groups traverse are created as resources in the parent stack
 5. **Nested stacks create exclusive resources** — Each nested stack only creates path segments unique to its group, receiving a handoff map of resource IDs from the parent
-6. **Deployment** — The parent stack creates the Deployment and Stage with dependencies on all nested stack methods
+6. **Deployment** — The parent stack creates the Deployment and Stage with dependencies on all nested stack methods. The Stage gets the same settings as in the non-nested mode when `deploy_options` is set (access log, logging level, data trace, metrics, tracing, throttling); without `deploy_options` it is a bare stage
 
 ### What the parent stack owns
 

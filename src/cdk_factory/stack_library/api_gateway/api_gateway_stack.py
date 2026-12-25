@@ -348,13 +348,29 @@ class ApiGatewayStack(IStack, StandardizedSsmMixin):
 
         # 9. Create Stage with dependency on Deployment (Requirement 4.4)
         stage_name = self.api_config.stage_name
-        stage = apigateway.Stage(
-            self,
-            f"api-gateway-stage-{stage_name}",
-            deployment=deployment,
-            stage_name=stage_name,
-            description=f"Stage {stage_name} with {len(all_methods)} methods across {len(nested_stacks)} nested stacks",
-        )
+        stage_kwargs: Dict[str, Any] = {
+            "deployment": deployment,
+            "stage_name": stage_name,
+            "description": f"Stage {stage_name} with {len(all_methods)} methods across {len(nested_stacks)} nested stacks",
+        }
+        # The same stage settings as the non-nested path (access log, logging level,
+        # data trace, metrics, tracing, throttling), built from ``deploy_options``. A config
+        # without ``deploy_options`` gets the bare stage it always got.
+        if self.api_config.deploy_options:
+            stage_options = self.integration_utility._create_stage_options(self.api_config)
+            stage_kwargs.update(
+                {
+                    "access_log_destination": stage_options.access_log_destination,
+                    "access_log_format": stage_options.access_log_format,
+                    "logging_level": stage_options.logging_level,
+                    "data_trace_enabled": stage_options.data_trace_enabled,
+                    "metrics_enabled": stage_options.metrics_enabled,
+                    "tracing_enabled": stage_options.tracing_enabled,
+                    "throttling_rate_limit": stage_options.throttling_rate_limit,
+                    "throttling_burst_limit": stage_options.throttling_burst_limit,
+                }
+            )
+        stage = apigateway.Stage(self, f"api-gateway-stage-{stage_name}", **stage_kwargs)
 
         # Store stage reference for custom domain base path mapping
         self._store_deployment_stage_reference(api, stage)
