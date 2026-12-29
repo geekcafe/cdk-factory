@@ -326,6 +326,7 @@ class ApiGatewayStack(IStack, StandardizedSsmMixin):
                 cors_config=cors_config,
                 group_name=group_name,
                 resource_id_handoff_map=resolved_handoff,
+                lambda_permission_mode=self.api_config.lambda_permission_mode,
             )
 
             nested_stacks.append(nested_stack)

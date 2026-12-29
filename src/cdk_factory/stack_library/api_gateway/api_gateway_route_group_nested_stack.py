@@ -58,6 +58,7 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
         api_root_resource_id: str | None = None,
         prefix_resource_ids: List[str] | None = None,
         resource_id_handoff_map: Dict[str, str] | None = None,
+        lambda_permission_mode: str = "per_route",
     ) -> List[apigateway.Method]:
         """
         Create all route resources for this group.
@@ -81,6 +82,9 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
                 to the API Gateway Resource IDs created by the parent stack at those
                 divergence points. The nested stack uses this to determine where to
                 attach its exclusive path segments. Key "/" maps to the API root resource.
+            lambda_permission_mode: ``per_route`` (default) or ``per_function``.
+                ``per_function`` grants one invoke permission per Lambda in this
+                group instead of two or three per route.
 
         Returns:
             List of created Method constructs for deployment dependency tracking.
@@ -113,6 +117,7 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
         # Step 3: Cache for imported Lambda function constructs to avoid
         # duplicate construct IDs when the same Lambda is used by multiple routes
         lambda_fn_cache: Dict[str, _lambda.IFunction] = {}
+        per_function = lambda_permission_mode == "per_function"
 
         # Step 4: Process each route
         for route in routes:
@@ -127,7 +132,11 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
             suffix = f"{lambda_name}-{http_method}-{route_path}".replace(
                 "/", "-"
             ).strip("-")
-            fn_cache_key = f"{group_name}-lambda-{suffix}"
+            if per_function:
+                # One construct per Lambda; its single permission is added below
+                fn_cache_key = f"{group_name}-lambda-{lambda_name or suffix}"
+            else:
+                fn_cache_key = f"{group_name}-lambda-{suffix}"
 
             if fn_cache_key in lambda_fn_cache:
                 lambda_fn = lambda_fn_cache[fn_cache_key]
@@ -136,9 +145,17 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
                     self,
                     fn_cache_key,
                     function_arn=lambda_arn,
-                    same_environment=True,
+                    # per_function: same_environment=False makes add_permission a
+                    # no-op, so the integration adds no per-method permissions;
+                    # skip_permissions silences CDK's warning about that.
+                    same_environment=not per_function,
+                    skip_permissions=per_function,
                 )
                 lambda_fn_cache[fn_cache_key] = lambda_fn
+                if per_function:
+                    self._create_function_permission(
+                        api_gateway, fn_cache_key, lambda_fn
+                    )
 
             # 4b: Get the resource for the route's path
             resource = path_resources.get(route_path)
@@ -151,8 +168,11 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
             # 4c: Create the method for this route
             method = self._create_route_method(resource, route, authorizer, lambda_fn)
 
-            # 4d: Create Lambda permission for API Gateway invoke access
-            self._create_lambda_permission(api_gateway, route, lambda_fn)
+            # 4d: Create Lambda permission for API Gateway invoke access.
+            # In per_function mode the integration grants one API-wide
+            # permission per Lambda instead.
+            if not per_function:
+                self._create_lambda_permission(api_gateway, route, lambda_fn)
 
             # 4e: Setup CORS OPTIONS method for this resource path
             self._setup_cors_for_resource(
@@ -625,6 +645,28 @@ class ApiGatewayRouteGroupNestedStack(NestedStackBase):
             )
             logger.error(error_msg)
             raise Exception(error_msg) from e
+
+    def _create_function_permission(
+        self,
+        api_gateway: apigateway.IRestApi,
+        construct_suffix: str,
+        lambda_fn: _lambda.IFunction,
+    ) -> None:
+        """
+        Grant API Gateway invoke access to a Lambda for every route of this API.
+
+        Used by ``lambda_permission_mode: per_function``. The source ARN is
+        ``arn:aws:execute-api:{region}:{account}:{api-id}/*/*/*``: bound to this
+        API only. Per-method access is enforced by each method's authorizer.
+        """
+        _lambda.CfnPermission(
+            self,
+            f"lambda-permission-{construct_suffix}",
+            action="lambda:InvokeFunction",
+            function_name=lambda_fn.function_arn,
+            principal="apigateway.amazonaws.com",
+            source_arn=f"arn:aws:execute-api:{self.region}:{self.account}:{api_gateway.rest_api_id}/*/*/*",
+        )
 
     def _create_lambda_permission(
         self,

@@ -6,6 +6,11 @@ All notable changes to cdk-factory are documented here.
 
 ### Added
 All of these are opt-in; existing configs synthesize the same templates.
+- **API Gateway nested stacks `lambda_permission_mode`**: `api_gateway.nested_stacks.lambda_permission_mode:
+  "per_function"` grants one `{api-id}/*/*/*` invoke permission per Lambda per route group, instead
+  of three per route (method, test-invoke and scoped copies). Keeps a Lambda that serves many routes
+  under the 20KB Lambda resource-policy limit. Default `per_route` is unchanged; other values raise
+  a `ValueError` at synth.
 - **`multi_tenant_site_hosting` path redirects**: `distribution.path_redirects: true` (needs
   `redirect_store: true`) adds a per-path lookup to the viewer-request function. Entries are
   `p|<host><path>` to `<status>|<target>` in the KeyValueStore; a hit answers with a real

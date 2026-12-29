@@ -204,6 +204,27 @@ class ApiGatewayConfig(EnhancedBaseConfig):
         return config.get("grouping", {})
 
     @property
+    def lambda_permission_mode(self) -> str:
+        """How nested route groups grant API Gateway invoke access to Lambdas.
+
+        ``per_route`` (default): one permission per route plus CDK's per-method
+        permissions. Simple, but a Lambda serving many routes can exceed the
+        20KB Lambda resource-policy limit.
+
+        ``per_function``: one permission per Lambda per route group, scoped to
+        this API (``{api-id}/*/*/*``). Per-method access is still enforced by
+        the method's authorizer.
+        """
+        config = self.nested_stacks_config or {}
+        mode = str(config.get("lambda_permission_mode", "per_route")).lower()
+        if mode not in ("per_route", "per_function"):
+            raise ValueError(
+                "api_gateway.nested_stacks.lambda_permission_mode must be "
+                f"'per_route' or 'per_function' (got {mode!r})"
+            )
+        return mode
+
+    @property
     def max_resources_per_stack(self) -> int:
         """Return the max_resources_per_stack value, or default 200 if absent."""
         config = self.nested_stacks_config
