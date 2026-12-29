@@ -789,10 +789,23 @@ that holds an address. The email subscription is added only when the variable is
 | `lambda_errors` | `function_name` | `AWS/Lambda Errors` (Sum, 300 s) | `> 0` |
 | `api_5xx` | `api_name`, optional `stage` | `AWS/ApiGateway 5XXError` (Sum, 300 s) | `> 0` |
 | `cloudfront_5xx` | `distribution_id` | `AWS/CloudFront 5xxErrorRate` (Average, 300 s) | `> 5` |
+| `lambda_duration` | `function_name` (or `function_name_ssm`), optional `statistic` (default `p95`) | `AWS/Lambda Duration` (300 s, milliseconds) | `> 3000` |
+| `dynamodb_system_errors` | `table_name` (or `table_name_ssm`), optional `operations` | `AWS/DynamoDB SystemErrors`, summed over the table's operations (Sum, 300 s) | `> 0` |
+| `dynamodb_throttled_requests` | `table_name` (or `table_name_ssm`), optional `operations` | `AWS/DynamoDB ThrottledRequests`, summed over the table's operations (Sum, 300 s) | `> 0` |
+
+DynamoDB publishes `SystemErrors` and `ThrottledRequests` only on the `TableName` plus `Operation` dimension pair, so an
+alarm on `TableName` alone never gets data. The two `dynamodb_*` presets make one alarm with the metric-math expression
+`SUM(METRICS())` over one `Sum` metric per operation. `operations` defaults to `GetItem`, `PutItem`, `UpdateItem`,
+`DeleteItem`, `Query`, `Scan`, `BatchGetItem`, `BatchWriteItem`, `TransactGetItems`, `TransactWriteItems`; a list of more
+than 10 raises a `ValueError` (CloudWatch allows 10 metrics per alarm).
 
 Any preset also accepts `description`, `threshold`, `period`, `evaluation_periods`, `treat_missing_data` and
 `ok_actions`. `actions` entries are topic names created by this stack, or `{"ssm": "<parameter>"}` for an existing
 topic ARN. CloudFront metrics exist only in `us-east-1`, so deploy a stack that uses `cloudfront_5xx` there.
+Dashboard widgets (`graph`, `number`) take a dimension value written as `"{{ssm:/path}}"`. It becomes a CloudFormation
+dynamic reference to that SSM parameter, resolved at deploy time (no lookup during synth), for example
+`"dimensions": {"DistributionId": "{{ssm:/my-app/dev/sites-hosting/distribution-id}}", "Region": "Global"}`.
+An `alarm` widget lists `alarm_names`: one name gives the alarm's graph, several give an alarm status grid.
 Alarms created this way are named by `name`; the plain `monitoring.alarms` list is unchanged.
 
 `sqs_stack` already gives every DLQ an alarm named `<dlq-name>-messages`, with no actions. If an `sqs_dlq` preset
@@ -968,11 +981,34 @@ raises a `ValueError`.
 | `distribution.tenant_parameter` | no | Name of the one required tenant parameter. Default `siteId`. |
 | `distribution.default_root_object` | no | Default `index.html`. |
 | `distribution.enable_url_rewrite` | no | Default `true`. Maps `/about` and `/about/` to `/about/index.html`. |
-| `distribution.response_headers_policy` | no | `SecurityHeaders` (default) or empty for none. Other names raise a `ValueError`. |
+| `distribution.response_headers_policy` | no | `SecurityHeaders` (default), empty for none, or an object that creates a custom policy (below). Other names raise a `ValueError`. |
 | `distribution.redirect_store` | no | Default `false`. Creates a CloudFront KeyValueStore. The viewer-request function looks up the request host there and, if there is an entry, answers with a 301 redirect to the stored host. |
 | `distribution.path_redirects` | no | Default `false`; needs `redirect_store: true` (a `ValueError` otherwise). The viewer-request function also looks up `p\|<host><path>` in the KeyValueStore. The value is `<status>\|<target>`: status 301, 302, 307 or 308, target a path starting with `/` (not `//`, no backslash) or an `https://` URL. A hit answers with that status and a `Location` header (the request query string is added when the target has none). Host entries win over path entries. A bad or missing value serves the request normally. Paths over 200 characters and `/media/` paths are never looked up. Off leaves the function code unchanged. |
 | `distribution.custom_error_responses` | no | Off unless set. Maps origin errors to an error page read from the tenant's origin path (`/sites/<id>/public/404.html`). Keys: `page_path` (default `/404.html`, must start with `/`), `response_code` (default `404`), `error_codes` (default `[403, 404]`), `error_caching_min_ttl` (seconds, default `60`). S3 answers 403 for a missing key when the origin access control cannot list the bucket, so both codes are mapped. |
 | `ssm.exports` | no | `key: SSM parameter name`. Keys: `distribution_id`, `connection_group_id`, `routing_endpoint`, `sites_domain`, `bucket_name`, `redirect_store_arn`. An unknown key raises a `ValueError`. `redirect_store_arn` needs `redirect_store` to be `true`. |
+
+#### Custom response headers policy
+
+An object in `distribution.response_headers_policy` creates a policy in this stack and attaches it to the default
+behavior. Keys: `name` (optional, CloudFormation generates one when omitted), `comment`, `security_headers`,
+`custom_headers`, `cors`. The blocks have the same shape as in the generic `cloudfront.response_headers_policy`.
+```json
+"response_headers_policy": {
+  "name": "my-app-dev-sites-headers",
+  "security_headers": {
+    "strict_transport_security": { "max_age_seconds": 31536000, "include_subdomains": true },
+    "frame_options": { "value": "SAMEORIGIN" },
+    "content_type_options": {},
+    "referrer_policy": { "value": "strict-origin-when-cross-origin" },
+    "content_security_policy": { "value": "default-src 'self'; report-uri /csp/report", "report_only": true }
+  }
+}
+```
+A `content_security_policy` with `report_only: true` is sent as `Content-Security-Policy-Report-Only`; without it, as
+`Content-Security-Policy`. To send both, set the enforced one in `security_headers.content_security_policy` and add the
+report-only one as `custom_headers: [{"header": "Content-Security-Policy-Report-Only", "value": "..."}]`. An object with
+none of the three blocks, or an unknown key, raises a `ValueError`. The policy adds nothing to the distribution that
+CloudFront refuses for multi-tenant distributions.
 
 A missing `sites_domain`, `dns.hosted_zone_id` or `dns.hosted_zone_name` raises a `ValueError` that names the key.
 

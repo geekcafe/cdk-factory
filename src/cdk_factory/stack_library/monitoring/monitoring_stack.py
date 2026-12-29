@@ -29,6 +29,38 @@ from cdk_factory.configurations.resources.monitoring import MonitoringConfig
 
 logger = logging.getLogger(__name__)
 
+# DynamoDB publishes SystemErrors and ThrottledRequests only on the
+# (TableName, Operation) dimension pair, never on TableName alone. These are the
+# table operations DynamoDB documents for the Operation dimension, limited to the
+# 10 that fit in one alarm (CloudWatch allows 10 metrics per metric-math alarm).
+DYNAMODB_DEFAULT_OPERATIONS = (
+    "GetItem",
+    "PutItem",
+    "UpdateItem",
+    "DeleteItem",
+    "Query",
+    "Scan",
+    "BatchGetItem",
+    "BatchWriteItem",
+    "TransactGetItems",
+    "TransactWriteItems",
+)
+# CloudWatch allows up to 10 metric (MetricStat) queries in one alarm.
+MAX_ALARM_METRICS = 10
+
+# preset type -> (metric name, alarm description)
+DYNAMODB_PRESET_METRICS = {
+    "dynamodb_system_errors": (
+        "SystemErrors",
+        "DynamoDB returned system errors (HTTP 500) for the table",
+    ),
+    "dynamodb_throttled_requests": (
+        "ThrottledRequests",
+        "DynamoDB throttled requests for the table",
+    ),
+}
+
+
 
 @register_stack("monitoring_library_module")
 class MonitoringStack(IStack):
@@ -271,12 +303,34 @@ class MonitoringStack(IStack):
             )
         return None
 
+    def _resolve_dimensions(self, dimensions: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Dimension values for a dashboard widget or a metric-math alarm.
+        A value written as ``"{{ssm:/path}}"`` becomes a CloudFormation dynamic
+        reference to that SSM parameter (resolved at deploy time, no AWS call
+        at synth). Any other value is used as given.
+        """
+        resolved: Dict[str, Any] = {}
+        for name, value in (dimensions or {}).items():
+            if (
+                isinstance(value, str)
+                and value.startswith("{{ssm:")
+                and value.endswith("}}")
+            ):
+                value = ssm.StringParameter.value_for_string_parameter(
+                    self, value[6:-2]
+                )
+            resolved[name] = value
+        return resolved
+
     def _expand_alarm_preset(self, preset: Dict[str, Any]) -> Dict[str, Any]:
         """Turn an ``alarm_presets`` entry into a regular metric alarm config.
 
         Types: ``sqs_dlq`` (queue_name), ``lambda_errors`` (function_name),
-        ``api_5xx`` (api_name, optional stage), ``cloudfront_5xx``
-        (distribution_id). Each ``<key>`` can be given as ``<key>_ssm`` instead.
+        ``lambda_duration`` (function_name, ``statistic`` default p95,
+        threshold in ms), ``api_5xx`` (api_name, optional stage),
+        ``cloudfront_5xx`` (distribution_id), ``dynamodb_system_errors`` and
+        ``dynamodb_throttled_requests`` (table_name, optional ``operations``).
+        Each ``<key>`` can be given as ``<key>_ssm`` instead.
         ``actions`` lists topic names created by this stack, or
         ``{"ssm": "/path"}`` for an existing topic ARN. ``threshold``,
         ``period``, ``evaluation_periods`` override the defaults.
@@ -329,10 +383,25 @@ class MonitoringStack(IStack):
                 "period": 300,
             }
             defaults = {"threshold": 5, "description": "CloudFront 5xx error rate (%) is high"}
+        elif preset_type == "lambda_duration":
+            metric = {
+                "namespace": "AWS/Lambda",
+                "metric_name": "Duration",
+                "dimensions": {"FunctionName": self._value(preset, "function_name")},
+                "statistic": preset.get("statistic", "p95"),
+                "period": 300,
+            }
+            defaults = {
+                "threshold": 3000,
+                "description": "Lambda function duration (ms) is high",
+            }
+        elif preset_type in DYNAMODB_PRESET_METRICS:
+            return self._expand_dynamodb_preset(preset)
         else:
             raise ValueError(
                 f"Unsupported alarm preset type '{preset_type}'. Supported: "
-                "sqs_dlq, lambda_errors, api_5xx, cloudfront_5xx"
+                "sqs_dlq, lambda_errors, lambda_duration, api_5xx, cloudfront_5xx, "
+                "dynamodb_system_errors, dynamodb_throttled_requests"
             )
         metric["period"] = preset.get("period", metric["period"])
         return {
@@ -341,6 +410,51 @@ class MonitoringStack(IStack):
             "description": preset.get("description", defaults["description"]),
             "metric": metric,
             "threshold": preset.get("threshold", defaults["threshold"]),
+            "evaluation_periods": preset.get("evaluation_periods", 1),
+            "comparison_operator": "GreaterThanThreshold",
+            "treat_missing_data": preset.get("treat_missing_data", "notBreaching"),
+            "actions": preset.get("actions", []),
+            "ok_actions": preset.get("ok_actions", []),
+        }
+
+    def _expand_dynamodb_preset(self, preset: Dict[str, Any]) -> Dict[str, Any]:
+        """One alarm over the per-Operation metrics of a table.
+        DynamoDB publishes ``SystemErrors`` and ``ThrottledRequests`` per
+        (``TableName``, ``Operation``) only, so the alarm sums them with the
+        metric-math expression ``SUM(METRICS())``. ``operations`` overrides the
+        default list (at most 10: the CloudWatch limit per alarm).
+        """
+        preset_type = preset["type"]
+        metric_name, description = DYNAMODB_PRESET_METRICS[preset_type]
+        table_name = self._value(preset, "table_name")
+        operations = list(preset.get("operations") or DYNAMODB_DEFAULT_OPERATIONS)
+        if len(operations) > MAX_ALARM_METRICS:
+            raise ValueError(
+                f"Alarm preset '{preset['name']}': 'operations' lists "
+                f"{len(operations)} operations, but one alarm holds at most "
+                f"{MAX_ALARM_METRICS}"
+            )
+        period = preset.get("period", 300)
+        metrics = {
+            f"m{index}": {
+                "namespace": "AWS/DynamoDB",
+                "metric_name": metric_name,
+                "dimensions": {"TableName": table_name, "Operation": operation},
+                "statistic": "Sum",
+                "period": period,
+            }
+            for index, operation in enumerate(operations)
+        }
+        return {
+            "name": preset["name"],
+            "type": "metric",
+            "description": preset.get("description", description),
+            "metric_math": {
+                "expression": "SUM(METRICS())",
+                "metrics": metrics,
+                "period": period,
+            },
+            "threshold": preset.get("threshold", 0),
             "evaluation_periods": preset.get("evaluation_periods", 1),
             "comparison_operator": "GreaterThanThreshold",
             "treat_missing_data": preset.get("treat_missing_data", "notBreaching"),
@@ -386,13 +500,16 @@ class MonitoringStack(IStack):
             resolved_dimensions[dim_name] = dim_value
 
         # Create metric
-        metric = cloudwatch.Metric(
-            namespace=namespace,
-            metric_name=metric_name,
-            dimensions_map=resolved_dimensions if resolved_dimensions else None,
-            statistic=metric_config.get("statistic", "Average"),
-            period=Duration.seconds(metric_config.get("period", 300)),
-        )
+        if config.get("metric_math"):
+            metric = self._create_math_expression(config["metric_math"])
+        else:
+            metric = cloudwatch.Metric(
+                namespace=namespace,
+                metric_name=metric_name,
+                dimensions_map=resolved_dimensions if resolved_dimensions else None,
+                statistic=metric_config.get("statistic", "Average"),
+                period=Duration.seconds(metric_config.get("period", 300)),
+            )
 
         # Comparison operator
         comparison_op_map = {
@@ -450,6 +567,26 @@ class MonitoringStack(IStack):
                 alarm.add_insufficient_data_action(cw_actions.SnsAction(topic))
 
         return alarm
+
+    def _create_math_expression(
+        self, math_config: Dict[str, Any]
+    ) -> cloudwatch.MathExpression:
+        """A metric-math expression over named metrics (``metric_math`` block)."""
+        using_metrics = {
+            metric_id: cloudwatch.Metric(
+                namespace=metric["namespace"],
+                metric_name=metric["metric_name"],
+                dimensions_map=self._resolve_dimensions(metric.get("dimensions")),
+                statistic=metric.get("statistic", "Sum"),
+                period=Duration.seconds(metric.get("period", 300)),
+            )
+            for metric_id, metric in math_config["metrics"].items()
+        }
+        return cloudwatch.MathExpression(
+            expression=math_config["expression"],
+            using_metrics=using_metrics,
+            period=Duration.seconds(math_config.get("period", 300)),
+        )
 
     def _create_anomaly_alarm(
         self, config: Dict[str, Any]
@@ -554,7 +691,7 @@ class MonitoringStack(IStack):
             metric = cloudwatch.Metric(
                 namespace=metric_config.get("namespace"),
                 metric_name=metric_config.get("metric_name"),
-                dimensions_map=metric_config.get("dimensions", {}),
+                dimensions_map=self._resolve_dimensions(metric_config.get("dimensions")),
                 statistic=metric_config.get("statistic", "Average"),
                 period=Duration.seconds(metric_config.get("period", 300)),
                 label=metric_config.get("label"),
@@ -580,7 +717,7 @@ class MonitoringStack(IStack):
             metric = cloudwatch.Metric(
                 namespace=metric_config.get("namespace"),
                 metric_name=metric_config.get("metric_name"),
-                dimensions_map=metric_config.get("dimensions", {}),
+                dimensions_map=self._resolve_dimensions(metric_config.get("dimensions")),
                 statistic=metric_config.get("statistic", "Average"),
                 period=Duration.seconds(metric_config.get("period", 300)),
             )
@@ -606,16 +743,25 @@ class MonitoringStack(IStack):
             height=config.get("height", 6),
         )
 
-    def _create_alarm_widget(self, config: Dict[str, Any]) -> cloudwatch.AlarmWidget:
-        """Create an alarm status widget"""
+    def _create_alarm_widget(self, config: Dict[str, Any]) -> Optional[cloudwatch.IWidget]:
+        """Create an alarm widget.
+        One alarm name gives an ``AlarmWidget`` (the alarm's graph). Several
+        names give an ``AlarmStatusWidget`` (a grid of alarm states), because
+        ``AlarmWidget`` takes a single ``alarm``.
+        """
         alarm_names = config.get("alarm_names", [])
         alarms = [self.alarms[name] for name in alarm_names if name in self.alarms]
-
         if not alarms:
-            logger.warning(f"No alarms found for alarm widget")
+            logger.warning("No alarms found for alarm widget")
             return None
-
-        return cloudwatch.AlarmWidget(
+        if len(alarms) == 1:
+            return cloudwatch.AlarmWidget(
+                title=config.get("title", "Alarms"),
+                alarm=alarms[0],
+                width=config.get("width", 12),
+                height=config.get("height", 6),
+            )
+        return cloudwatch.AlarmStatusWidget(
             title=config.get("title", "Alarms"),
             alarms=alarms,
             width=config.get("width", 12),

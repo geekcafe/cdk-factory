@@ -31,12 +31,28 @@ All of these are opt-in; existing configs synthesize the same templates.
   `cloudfront_5xx`) with targets from config or SSM (`<key>_ssm`, deploy-time
   reference), `email_from_env` on SNS topics, and `{"ssm": path}` alarm actions for
   existing topics. Alarm actions on regular alarms accept the same `{"ssm": path}`.
+- **`monitoring_stack` presets**: `lambda_duration` (function name from config or SSM,
+  `statistic` default `p95`, threshold in ms, default 3000) and `dynamodb_system_errors` /
+  `dynamodb_throttled_requests` (one metric-math alarm, `SUM(METRICS())`, over the table's
+  `TableName` plus `Operation` metrics; `operations` optional, at most 10). Regular alarms
+  accept a `metric_math` block.
+- **`monitoring_stack` widget dimensions from SSM**: `graph` and `number` widget dimension
+  values written as `"{{ssm:/path}}"` become deploy-time SSM references (no synth lookup).
+- **`multi_tenant_site_hosting` custom response headers policy**:
+  `distribution.response_headers_policy` also accepts an object with `security_headers`,
+  `custom_headers` and `cors` blocks (same shape as the generic CloudFront construct),
+  including a report-only Content-Security-Policy. The default stays the managed
+  `SecurityHeaders` policy. The header builders moved to
+  `constructs/cloudfront/response_headers_behaviors.py` (no behavior change).
 - **`sqs_stack` DLQ alarm switch**: `"dead_letter_queue": {"alarm": false}` (standalone) or
   `"dlq_alarm": false` (inline) skips the built-in `<dlq-name>-messages` alarm, so a
   `monitoring_stack` `sqs_dlq` preset can own it without an "already exists" name clash.
   Default on.
 
 ### Fixed
+- **`monitoring_stack` alarm dashboard widget**: `type: alarm` called
+  `AlarmWidget(alarms=...)`, which raised a `TypeError` at synth (the CDK parameter is
+  `alarm`). One alarm name now gives an `AlarmWidget`; several give an `AlarmStatusWidget`.
 - **`api_gateway_stack` nested stacks keep the stage settings**: with `nested_stacks.enabled`
   the Stage was created without the settings the non-nested path builds from
   `deploy_options` (access log, logging level ERROR, data trace, metrics, tracing,
