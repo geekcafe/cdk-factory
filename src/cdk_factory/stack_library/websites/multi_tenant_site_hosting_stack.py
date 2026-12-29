@@ -15,6 +15,11 @@ from aws_lambda_powertools import Logger
 
 from cdk_factory.configurations.deployment import DeploymentConfig
 from cdk_factory.configurations.stack import StackConfig
+from cdk_factory.constructs.cloudfront.response_headers_behaviors import (
+    build_cors_behavior,
+    build_custom_headers_behavior,
+    build_security_headers_behavior,
+)
 from cdk_factory.constructs.s3_buckets.s3_bucket_construct import S3BucketConstruct
 from cdk_factory.interfaces.istack import IStack
 from cdk_factory.stack.stack_module_registry import register_stack
@@ -417,17 +422,64 @@ class MultiTenantSiteHostingStack(IStack):
             for code in codes
         ]
 
-    @staticmethod
-    def _response_headers_policy_id(name: Optional[str]) -> Optional[str]:
-        if not name:
+    def _response_headers_policy_id(self, config: Any) -> Optional[str]:
+        """Id of the response headers policy for the default behavior.
+        ``config`` is the ``distribution.response_headers_policy`` value:
+        - empty: no policy;
+        - ``"SecurityHeaders"`` (the default when the key is absent): the
+          AWS-managed policy;
+        - an object with ``security_headers``, ``custom_headers`` and/or
+          ``cors`` blocks: a custom policy created by this stack. The blocks
+          have the same shape as ``cloudfront.response_headers_policy`` in the
+          generic distribution. A ``content_security_policy`` with
+          ``report_only: true`` is sent as ``Content-Security-Policy-Report-Only``.
+          ``name`` is optional; omit it to let CloudFormation generate one.
+        """
+        if not config:
             return None
-        policy = _RESPONSE_HEADERS_POLICIES.get(str(name).replace("_", "").lower())
+        if isinstance(config, dict):
+            return self._custom_response_headers_policy(config).response_headers_policy_id
+        policy = _RESPONSE_HEADERS_POLICIES.get(str(config).replace("_", "").lower())
         if policy is None:
             raise ValueError(
-                f"distribution.response_headers_policy '{name}' is not supported. "
-                "Use 'SecurityHeaders' or leave it empty."
+                f"distribution.response_headers_policy '{config}' is not supported. "
+                "Use 'SecurityHeaders', a policy object with 'security_headers', "
+                "'custom_headers' or 'cors', or leave it empty."
             )
         return policy.response_headers_policy_id
+
+    def _custom_response_headers_policy(
+        self, config: Dict[str, Any]
+    ) -> cloudfront.ResponseHeadersPolicy:
+        unknown = set(config) - {
+            "name",
+            "comment",
+            "cors",
+            "security_headers",
+            "custom_headers",
+        }
+        if unknown:
+            raise ValueError(
+                "distribution.response_headers_policy has unknown keys: "
+                f"{', '.join(sorted(unknown))}"
+            )
+        cors = config.get("cors")
+        security = config.get("security_headers")
+        custom = config.get("custom_headers")
+        if not cors and not security and not custom:
+            raise ValueError(
+                "distribution.response_headers_policy object needs a "
+                "'security_headers', 'custom_headers' or 'cors' block"
+            )
+        return cloudfront.ResponseHeadersPolicy(
+            self,
+            "SitesResponseHeadersPolicy",
+            response_headers_policy_name=config.get("name"),
+            comment=config.get("comment", "Response headers for published sites"),
+            cors_behavior=build_cors_behavior(cors) if cors else None,
+            security_headers_behavior=build_security_headers_behavior(security),
+            custom_headers_behavior=build_custom_headers_behavior(security, custom),
+        )
 
     def _exports(self, stack_config: StackConfig, values: Dict[str, Any]) -> None:
         exports = stack_config.ssm_config.get("exports") or {}

@@ -484,3 +484,134 @@ def test_bad_values_are_served_normally(path_code, value):
     out = _run(path_code, {"p|a.com/old": value}, "a.com", "/old")
     assert "statusCode" not in out
     assert out["uri"] == "/old/index.html"
+
+
+# --- custom response headers policy -------------------------------------------
+
+CUSTOM_POLICY = {
+    "name": "sites-headers",
+    "security_headers": {
+        "strict_transport_security": {
+            "max_age_seconds": 31536000,
+            "include_subdomains": True,
+        },
+        "frame_options": {"value": "SAMEORIGIN"},
+        "content_type_options": {},
+        "referrer_policy": {"value": "strict-origin-when-cross-origin"},
+        "content_security_policy": {
+            "value": "default-src 'self'; report-uri /csp/report",
+            "report_only": True,
+        },
+    },
+}
+
+
+def _with_policy(policy):
+    config = copy.deepcopy(CONFIG)
+    config["distribution"]["response_headers_policy"] = policy
+    return config
+
+
+def test_default_policy_is_still_the_managed_one_and_no_custom_policy_is_created(template):
+    template.resource_count_is("AWS::CloudFront::ResponseHeadersPolicy", 0)
+    assert _distribution(template)["DefaultCacheBehavior"]["ResponseHeadersPolicyId"]
+
+
+def test_custom_policy_sends_report_only_csp(tmp_path):
+    template = build(tmp_path, _with_policy(CUSTOM_POLICY))
+    template.has_resource_properties(
+        "AWS::CloudFront::ResponseHeadersPolicy",
+        {
+            "ResponseHeadersPolicyConfig": {
+                "Name": "sites-headers",
+                "SecurityHeadersConfig": {
+                    "StrictTransportSecurity": Match.object_like(
+                        {"AccessControlMaxAgeSec": 31536000, "IncludeSubdomains": True}
+                    ),
+                    "FrameOptions": Match.object_like({"FrameOption": "SAMEORIGIN"}),
+                },
+                "CustomHeadersConfig": {
+                    "Items": [
+                        {
+                            "Header": "Content-Security-Policy-Report-Only",
+                            "Value": "default-src 'self'; report-uri /csp/report",
+                            "Override": True,
+                        }
+                    ]
+                },
+            }
+        },
+    )
+    # The behavior references the created policy, not the managed one.
+    policy_id = _distribution(template)["DefaultCacheBehavior"]["ResponseHeadersPolicyId"]
+    assert "Ref" in policy_id
+
+
+def test_custom_policy_can_send_enforced_and_report_only_csp_together(tmp_path):
+    policy = copy.deepcopy(CUSTOM_POLICY)
+    policy["security_headers"]["content_security_policy"] = {
+        "value": "frame-ancestors 'none'"
+    }
+    policy["custom_headers"] = [
+        {"header": "Content-Security-Policy-Report-Only", "value": "default-src 'self'"}
+    ]
+    template = build(tmp_path, _with_policy(policy))
+    template.has_resource_properties(
+        "AWS::CloudFront::ResponseHeadersPolicy",
+        {
+            "ResponseHeadersPolicyConfig": {
+                "SecurityHeadersConfig": Match.object_like(
+                    {
+                        "ContentSecurityPolicy": {
+                            "ContentSecurityPolicy": "frame-ancestors 'none'",
+                            "Override": True,
+                        }
+                    }
+                ),
+                "CustomHeadersConfig": {
+                    "Items": [
+                        Match.object_like(
+                            {"Header": "Content-Security-Policy-Report-Only"}
+                        )
+                    ]
+                },
+                "Name": Match.any_value(),
+            }
+        },
+    )
+
+
+def test_custom_policy_without_a_name_gets_a_generated_one(tmp_path):
+    policy = copy.deepcopy(CUSTOM_POLICY)
+    del policy["name"]
+    template = build(tmp_path, _with_policy(policy))
+    template.resource_count_is("AWS::CloudFront::ResponseHeadersPolicy", 1)
+
+
+def test_custom_policy_keeps_the_multi_tenant_distribution_settings(tmp_path):
+    template = build(tmp_path, _with_policy(CUSTOM_POLICY))
+    distribution = _distribution(template)
+    for refused in ("Aliases", "IPV6Enabled", "PriceClass", "CNAMEs", "Staging"):
+        assert refused not in distribution
+    assert distribution["ConnectionMode"] == "tenant-only"
+
+
+def test_custom_policy_with_the_same_config_gives_the_same_template(tmp_path):
+    first = build(tmp_path / "a", _with_policy(CUSTOM_POLICY)).to_json()
+    second = build(tmp_path / "b", _with_policy(CUSTOM_POLICY)).to_json()
+    assert first == second
+
+
+@pytest.mark.parametrize(
+    "policy, message",
+    [
+        ({"name": "x"}, "needs a"),
+        ({"security_headers": {"content_security_policy": {"report_only": True}}}, "value is required"),
+        ({"security_headers": {"nope": {}}}, "Unknown security_headers"),
+        ({"security_headers": {"frame_options": {"value": "ALLOW"}}}, "DENY or SAMEORIGIN"),
+        ({"bogus": 1, "security_headers": {"content_type_options": {}}}, "unknown keys"),
+    ],
+)
+def test_bad_custom_policy_is_rejected(tmp_path, policy, message):
+    with pytest.raises(ValueError, match=message):
+        build(tmp_path, _with_policy(policy))
