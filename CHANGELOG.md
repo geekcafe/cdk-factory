@@ -6,6 +6,8 @@ All notable changes to cdk-factory are documented here.
 
 ### Added
 All of these are opt-in; existing configs synthesize the same templates.
+- **`lambda_deploy_role.additional_statements`**: optional extra IAM statements (`sid`, `actions`, `resources`)
+  on the cross-account deploy role, for pipeline post-steps such as attaching Cognito triggers.
 - **API Gateway nested stacks `lambda_permission_mode`**: `api_gateway.nested_stacks.lambda_permission_mode:
   "per_function"` grants one `{api-id}/*/*/*` invoke permission per Lambda per route group, instead
   of three per route (method, test-invoke and scoped copies). Keeps a Lambda that serves many routes
