@@ -180,6 +180,25 @@ class LambdaDeployRoleStack(IStack, StandardizedSsmMixin):
             )
         )
 
+        # Optional extra statements, e.g. for pipeline post-steps that attach
+        # Cognito triggers (lambda:AddPermission, cognito-idp:UpdateUserPool).
+        # Each entry: {"sid"?: str, "actions": [str], "resources"?: [str]}.
+        for index, extra in enumerate(config.get("additional_statements") or []):
+            actions = extra.get("actions") if isinstance(extra, dict) else None
+            if not actions or not isinstance(actions, list):
+                raise ValueError(
+                    f"lambda_deploy_role.additional_statements[{index}] needs a "
+                    "non-empty 'actions' list"
+                )
+            self.role.add_to_policy(
+                iam.PolicyStatement(
+                    sid=extra.get("sid") or f"Additional{index + 1}",
+                    effect=iam.Effect.ALLOW,
+                    actions=actions,
+                    resources=extra.get("resources") or ["*"],
+                )
+            )
+
         # Suppress cdk-nag wildcard findings — the wildcards are intentionally
         # scoped to a prefix and needed because Lambda functions are discovered
         # dynamically via SSM at deploy time.
