@@ -42,6 +42,7 @@ from cdk_factory.utilities.synth_messages import synth_messages
 from cdk_factory.stack_library.api_gateway.api_gateway_route_group_nested_stack import (
     ApiGatewayRouteGroupNestedStack,
 )
+from cdk_factory.stack_library.api_gateway.api_gateway_waf import ApiGatewayWaf
 from cdk_factory.stack_library.api_gateway.path_ownership_builder import (
     PathOwnershipBuilder,
 )
@@ -375,6 +376,9 @@ class ApiGatewayStack(IStack, StandardizedSsmMixin):
 
         # Store stage reference for custom domain base path mapping
         self._store_deployment_stage_reference(api, stage)
+
+        # WAF WebACL on the stage (NE-2072). Nothing is created unless api_gateway.waf is enabled.
+        self._setup_waf(api, stage)
 
         # 10. Setup custom domain (Requirement 2.5)
         self.__setup_custom_domain(api)
@@ -821,6 +825,7 @@ class ApiGatewayStack(IStack, StandardizedSsmMixin):
         # Finalize deployment and stage creation
         stage = self.__finalize_api_gateway_deployments()
         self._store_deployment_stage_reference(api_gateway, stage)
+        self._setup_waf(api_gateway, stage)
 
         # Export API Gateway configuration to SSM parameters using enhanced pattern
         self._export_ssm_parameters(api_gateway, authorizer)
@@ -1447,6 +1452,20 @@ class ApiGatewayStack(IStack, StandardizedSsmMixin):
             error_msg = f"Failed to create method {route['method'].upper()} on {route_path}: {str(e)}"
             print(error_msg)
             raise Exception(error_msg) from e
+
+    def _setup_waf(self, api_gateway, stage) -> None:
+        """Attach a WAF WebACL to the stage when ``api_gateway.waf`` is enabled (NE-2072)."""
+        waf_config = self.api_config.waf
+        if not waf_config.enabled or stage is None:
+            return
+        ApiGatewayWaf.create(
+            scope=self,
+            id_prefix=f"{self.api_config.name or 'api'}-waf",
+            waf_config=waf_config,
+            rest_api_id=api_gateway.rest_api_id,
+            stage=stage,
+            default_name=self.api_config.name or "api",
+        )
 
     def _store_deployment_stage_reference(self, api_gateway, stage):
         """Store stage reference for later use"""

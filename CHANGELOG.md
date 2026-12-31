@@ -6,6 +6,13 @@ All notable changes to cdk-factory are documented here.
 
 ### Added
 All of these are opt-in; existing configs synthesize the same templates.
+- **API Gateway WAF** (`api_gateway.waf`): a REGIONAL WAFv2 WebACL attached to the REST API stage.
+  `rate_limit_rules` limit each IP on one path (and optional methods), for example 20 requests per 5
+  minutes on a public lookup route, and answer 429 with `retry-after`. `managed_rule_groups` adds AWS
+  managed rule groups, in count mode by default. Every rule publishes CloudWatch metrics; `logging`
+  optionally writes a `aws-waf-logs-*` log group with the `authorization` and `cookie` headers redacted.
+  Works for both the nested-stacks and the plain build. Off unless `enabled` is true (a placeholder
+  such as `"{{ENABLE_API_WAF}}"` works). See `docs/api-gateway-waf.md`.
 - **`lambda_deploy_role.additional_statements`**: optional extra IAM statements (`sid`, `actions`, `resources`)
   on the cross-account deploy role, for pipeline post-steps such as attaching Cognito triggers.
 - **API Gateway nested stacks `lambda_permission_mode`**: `api_gateway.nested_stacks.lambda_permission_mode:

@@ -6,6 +6,7 @@ MIT License. See Project Root for license information.
 
 from typing import Any
 from cdk_factory.configurations.enhanced_base_config import EnhancedBaseConfig
+from cdk_factory.configurations.resources.api_gateway_waf import ApiGatewayWafConfig
 
 
 class ApiGatewayConfig(EnhancedBaseConfig):
@@ -181,6 +182,11 @@ class ApiGatewayConfig(EnhancedBaseConfig):
     def stage_name(self) -> str:
         """API Gateway deployment stage name (default: 'prod')"""
         return self.__config.get("stage_name", "prod")
+
+    @property
+    def waf(self) -> ApiGatewayWafConfig:
+        """WAF WebACL settings from ``waf`` (NE-2072). A disabled config when absent."""
+        return ApiGatewayWafConfig.from_dict(self.__config.get("waf"))
 
     @property
     def nested_stacks_config(self) -> dict | None:
