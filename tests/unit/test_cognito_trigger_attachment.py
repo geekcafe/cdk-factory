@@ -205,3 +205,87 @@ class TestParseTriggersSpec:
         )
 
         assert result == {}
+
+
+class TestCustomSenderTriggers:
+    """CustomEmailSender / CustomSMSSender need a dict entry and a KMS key (NE-421)."""
+
+    KEY = "arn:aws:kms:us-east-1:123456789012:key/abc"
+    FN = "arn:aws:lambda:us-east-1:123:function:custom-email"
+
+    def _clients(self, mock_get_client, lambda_config=None):
+        mock_cognito, mock_lambda = MagicMock(), MagicMock()
+        mock_cognito.describe_user_pool.return_value = {"UserPool": {"LambdaConfig": lambda_config or {}}}
+        mock_get_client.side_effect = lambda service, role_arn=None: (
+            mock_cognito if service == "cognito-idp" else mock_lambda
+        )
+        return mock_cognito, mock_lambda
+
+    @patch.object(CognitoTriggerAttachment, "_get_client")
+    def test_custom_email_sender_uses_versioned_entry_and_kms_key(self, mock_get_client):
+        mock_cognito, _ = self._clients(mock_get_client, {"PreSignUp": "arn:pre"})
+        CognitoTriggerAttachment().attach_triggers(
+            user_pool_id="us-east-1_ABC",
+            triggers={"CustomEmailSender": self.FN},
+            account="123456789012",
+            region="us-east-1",
+            kms_key_arn=self.KEY,
+        )
+        config = mock_cognito.update_user_pool.call_args.kwargs["LambdaConfig"]
+        assert config == {
+            "PreSignUp": "arn:pre",
+            "CustomEmailSender": {"LambdaVersion": "V1_0", "LambdaArn": self.FN},
+            "KMSKeyID": self.KEY,
+        }
+
+    @patch.object(CognitoTriggerAttachment, "_get_client")
+    def test_custom_email_sender_without_key_fails(self, mock_get_client):
+        self._clients(mock_get_client)
+        with pytest.raises(ValueError, match="KMS key"):
+            CognitoTriggerAttachment().attach_triggers(
+                user_pool_id="us-east-1_ABC",
+                triggers={"CustomEmailSender": self.FN},
+                account="123456789012",
+                region="us-east-1",
+            )
+
+    @patch.object(CognitoTriggerAttachment, "_get_client")
+    def test_custom_email_sender_already_attached_is_a_no_op(self, mock_get_client):
+        mock_cognito, _ = self._clients(mock_get_client, {
+            "CustomEmailSender": {"LambdaVersion": "V1_0", "LambdaArn": self.FN},
+            "KMSKeyID": self.KEY,
+        })
+        CognitoTriggerAttachment().attach_triggers(
+            user_pool_id="us-east-1_ABC",
+            triggers={"CustomEmailSender": self.FN},
+            account="123456789012",
+            region="us-east-1",
+            kms_key_arn=self.KEY,
+        )
+        mock_cognito.update_user_pool.assert_not_called()
+
+
+class TestEnsureKmsKey:
+    @patch.object(CognitoTriggerAttachment, "_get_client")
+    def test_existing_alias_returns_its_key(self, mock_get_client):
+        kms = MagicMock()
+        kms.describe_key.return_value = {"KeyMetadata": {"Arn": "arn:key/1"}}
+        mock_get_client.return_value = kms
+        assert CognitoTriggerAttachment().ensure_kms_key("alias/app/dev/x") == "arn:key/1"
+        kms.create_key.assert_not_called()
+
+    @patch.object(CognitoTriggerAttachment, "_get_client")
+    def test_missing_alias_creates_key_with_rotation(self, mock_get_client):
+        kms = MagicMock()
+        kms.describe_key.side_effect = ClientError(
+            {"Error": {"Code": "NotFoundException", "Message": "no"}}, "DescribeKey"
+        )
+        kms.create_key.return_value = {"KeyMetadata": {"KeyId": "k-1", "Arn": "arn:key/k-1"}}
+        mock_get_client.return_value = kms
+        assert CognitoTriggerAttachment().ensure_kms_key("alias/app/dev/x") == "arn:key/k-1"
+        kms.enable_key_rotation.assert_called_once_with(KeyId="k-1")
+        kms.create_alias.assert_called_once_with(AliasName="alias/app/dev/x", TargetKeyId="k-1")
+
+    def test_alias_must_have_prefix(self):
+        with pytest.raises(ValueError):
+            CognitoTriggerAttachment().ensure_kms_key("app/dev/x")

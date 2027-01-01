@@ -63,6 +63,7 @@ COVERED_PROPERTIES = {
     "powertools_sample_rate",
     "powertools_log_event",
     "permissions",
+    "role_tags",  # tested in test_lambda_role_tags.py
     "layers",
     "ssm_layer_arns",
     "execution_role_arn",

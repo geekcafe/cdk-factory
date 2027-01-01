@@ -501,6 +501,20 @@ class LambdaFunctionConfig(EnhancedBaseConfig):
         return value
 
     @property
+    def role_tags(self) -> Dict[str, str]:
+        """Tags for the Lambda's execution role, e.g. {"team": "x"}.
+
+        Role tags are principal tags for the role's sessions, so a trust
+        policy in another account can match them with aws:PrincipalTag.
+        """
+        if self.__config and isinstance(self.__config, dict):
+            value = self.__config.get("role_tags") or {}
+            if not isinstance(value, dict):
+                raise ValueError(f"role_tags on lambda '{self.name}' must be an object of key/value strings")
+            return {str(key): str(tag_value) for key, tag_value in value.items()}
+        return {}
+
+    @property
     def permissions(self) -> List[str]:
         """Permissions"""
         if self.__config and isinstance(self.__config, dict):

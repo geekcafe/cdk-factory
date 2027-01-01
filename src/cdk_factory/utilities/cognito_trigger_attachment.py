@@ -29,6 +29,16 @@ Usage as a CLI (called from pipeline post_steps):
     export CROSS_ACCOUNT_ROLE_ARN="arn:aws:iam::123456789012:role/DevOpsCrossAccountAccessRole"
     python -m cdk_factory.utilities.cognito_trigger_attachment
 
+Custom sender triggers (CustomEmailSender, CustomSMSSender) need a KMS key that
+Cognito encrypts codes with. Give it one of:
+
+    export COGNITO_CUSTOM_SENDER_KMS_KEY_ARN="arn:aws:kms:..."      # an existing key
+    export COGNITO_CUSTOM_SENDER_KMS_KEY_ALIAS="alias/my-app/dev/cognito-custom-sender"
+                                                                   # created if missing
+
+The sender Lambda finds the key by the same alias at runtime, so the key can be
+created here, after the Lambda is deployed.
+
 Geek Cafe, LLC
 Maintainers: Eric Wilson
 MIT License. See Project Root for the license information.
@@ -59,6 +69,12 @@ VALID_TRIGGER_KEYS = {
     "CustomEmailSender",
     "CustomSMSSender",
 }
+
+
+# Triggers whose LambdaConfig entry is {"LambdaVersion", "LambdaArn"} rather than
+# a plain ARN, and which need LambdaConfig.KMSKeyID.
+CUSTOM_SENDER_TRIGGER_KEYS = {"CustomEmailSender", "CustomSMSSender"}
+CUSTOM_SENDER_LAMBDA_VERSION = "V1_0"
 
 
 class CognitoTriggerAttachment:
@@ -149,6 +165,35 @@ class CognitoTriggerAttachment:
             else:
                 raise
 
+    def ensure_kms_key(
+        self,
+        alias: str,
+        role_arn: Optional[str] = None,
+        description: str = "Cognito custom sender codes",
+    ) -> str:
+        """Return the ARN of the key behind ``alias``, creating key and alias if missing.
+
+        The key uses the default key policy (the account's IAM decides access),
+        and yearly rotation is turned on.
+        """
+        if not alias.startswith("alias/"):
+            raise ValueError(f"KMS alias must start with 'alias/': {alias}")
+        client = self._get_client("kms", role_arn)
+        try:
+            return client.describe_key(KeyId=alias)["KeyMetadata"]["Arn"]
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "NotFoundException":
+                raise
+        key = client.create_key(
+            Description=description,
+            KeySpec="SYMMETRIC_DEFAULT",
+            KeyUsage="ENCRYPT_DECRYPT",
+        )["KeyMetadata"]
+        client.enable_key_rotation(KeyId=key["KeyId"])
+        client.create_alias(AliasName=alias, TargetKeyId=key["KeyId"])
+        logger.info(f"Created KMS key {key['Arn']} with alias {alias}")
+        return key["Arn"]
+
     def build_user_pool_arn(self, user_pool_id: str, account: str, region: str) -> str:
         """Construct the user pool ARN from its ID."""
         return f"arn:aws:cognito-idp:{region}:{account}:userpool/{user_pool_id}"
@@ -160,6 +205,7 @@ class CognitoTriggerAttachment:
         account: str,
         region: str,
         role_arn: Optional[str] = None,
+        kms_key_arn: Optional[str] = None,
     ) -> None:
         """Attach Lambda triggers to the user pool.
 
@@ -172,10 +218,19 @@ class CognitoTriggerAttachment:
             account: AWS account ID (for building the pool ARN for permissions).
             region: AWS region.
             role_arn: Optional cross-account role to assume.
+            kms_key_arn: KMS key for custom sender triggers (required when
+                CustomEmailSender or CustomSMSSender is in ``triggers``).
         """
         if not triggers:
             logger.info("No triggers to attach — nothing to do")
             return
+
+        has_custom_sender = bool(CUSTOM_SENDER_TRIGGER_KEYS & set(triggers))
+        if has_custom_sender and not kms_key_arn:
+            raise ValueError(
+                "CustomEmailSender/CustomSMSSender need a KMS key: set "
+                "COGNITO_CUSTOM_SENDER_KMS_KEY_ARN or COGNITO_CUSTOM_SENDER_KMS_KEY_ALIAS"
+            )
 
         client = self._get_client("cognito-idp", role_arn)
         user_pool_arn = self.build_user_pool_arn(user_pool_id, account, region)
@@ -194,8 +249,20 @@ class CognitoTriggerAttachment:
         pool = client.describe_user_pool(UserPoolId=user_pool_id)["UserPool"]
         existing_lambda_config = pool.get("LambdaConfig", {})
 
+        # Custom sender triggers take {"LambdaVersion", "LambdaArn"}, not a plain ARN.
+        lambda_config_entries = {
+            key: (
+                {"LambdaVersion": CUSTOM_SENDER_LAMBDA_VERSION, "LambdaArn": arn}
+                if key in CUSTOM_SENDER_TRIGGER_KEYS
+                else arn
+            )
+            for key, arn in triggers.items()
+        }
+        if has_custom_sender:
+            lambda_config_entries["KMSKeyID"] = kms_key_arn
+
         # Merge: existing config + new triggers (new triggers override)
-        merged_lambda_config = {**existing_lambda_config, **triggers}
+        merged_lambda_config = {**existing_lambda_config, **lambda_config_entries}
 
         if merged_lambda_config == existing_lambda_config:
             logger.info("LambdaConfig already up to date — no update needed")
@@ -325,6 +392,8 @@ def main():
     triggers_spec = _norm(triggers_spec)
     account = _norm(account)
     role_arn = _norm(role_arn)
+    kms_key_arn = _norm(os.getenv("COGNITO_CUSTOM_SENDER_KMS_KEY_ARN"))
+    kms_key_alias = _norm(os.getenv("COGNITO_CUSTOM_SENDER_KMS_KEY_ALIAS"))
 
     attacher = CognitoTriggerAttachment()
 
@@ -371,12 +440,16 @@ def main():
         )
         sys.exit(0)
 
+    if CUSTOM_SENDER_TRIGGER_KEYS & set(triggers) and not kms_key_arn and kms_key_alias:
+        kms_key_arn = attacher.ensure_kms_key(kms_key_alias, role_arn=role_arn)
+
     attacher.attach_triggers(
         user_pool_id=user_pool_id,
         triggers=triggers,
         account=account,
         region=region,
         role_arn=role_arn,
+        kms_key_arn=kms_key_arn,
     )
 
     logger.info("Cognito trigger attachment complete")

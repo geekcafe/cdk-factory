@@ -4,6 +4,7 @@ Maintainers: Eric Wilson
 MIT License.  See Project Root for the license information.
 """
 
+from aws_cdk import Tags
 from aws_cdk import aws_iam as iam
 from constructs import Construct
 from cdk_factory.configurations.deployment import DeploymentConfig as Deployment
@@ -30,6 +31,8 @@ class LambdaRoleConstruct:
             ),
             assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
         )
+        for key, value in lambda_config.role_tags.items():
+            Tags.of(lambda_execution_role).add(key, value)
 
         lambda_config.execution_role_arn = lambda_execution_role.role_arn
         lambda_config.execution_role_name = lambda_execution_role.role_name

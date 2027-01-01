@@ -6,6 +6,13 @@ All notable changes to cdk-factory are documented here.
 
 ### Added
 All of these are opt-in; existing configs synthesize the same templates.
+- **Cognito custom sender triggers** (`cognito_trigger_attachment`): `CustomEmailSender=` and
+  `CustomSMSSender=` in `COGNITO_TRIGGERS` now write the `{"LambdaVersion": "V1_0", "LambdaArn": ...}`
+  entry Cognito expects, plus `LambdaConfig.KMSKeyID`. The key comes from
+  `COGNITO_CUSTOM_SENDER_KMS_KEY_ARN`, or from `COGNITO_CUSTOM_SENDER_KMS_KEY_ALIAS`, which is created
+  (with rotation) when missing. Without a key the attachment fails instead of half-configuring the pool.
+- **Lambda `role_tags`**: `{"key": "value"}` tags on a Lambda's execution role. Role tags are principal
+  tags, so a trust policy in another account can match them with `aws:PrincipalTag`.
 - **API Gateway WAF** (`api_gateway.waf`): a REGIONAL WAFv2 WebACL attached to the REST API stage.
   `rate_limit_rules` limit each IP on one path (and optional methods), for example 20 requests per 5
   minutes on a public lookup route, and answer 429 with `retry-after`. `managed_rule_groups` adds AWS
