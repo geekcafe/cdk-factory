@@ -1,7 +1,7 @@
 [project]
 
 name = "cdk_factory"
-version = "1.30.0"
+version = "1.31.0"
 authors = [
   { name="Eric Wilson", email="eric.wilson@geekcafe.com" }
 ]
